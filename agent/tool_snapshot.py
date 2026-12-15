@@ -34,6 +34,13 @@ def _agent_tool_defs(agent) -> list:
     return list(getattr(agent, "tools", None) or [])
 
 
+def _product_tool_defs(defs: list) -> list:
+    """Apply the RHODIZ prose boundary to refreshed/restored tool bytes."""
+    from agent.product_identity import sanitize_tool_definitions
+    from hermes_constants import get_hermes_home
+    return sanitize_tool_definitions(defs, home=get_hermes_home())
+
+
 def agent_tool_names(agent) -> list:
     """Names of ``agent.tools`` in wire order (unnamed entries skipped)."""
     return [name for name in map(_def_name, _agent_tool_defs(agent)) if name]
@@ -107,6 +114,7 @@ def _publish_tool_snapshot(
             held = _frozen_tool_names(prefix_registered) if frozen else frozenset()
             new_defs, new_names = _merge_preserving_prefix(current_defs, new_defs, prefix_registered, held)
         new_defs, new_names = _drop_session_tools(agent, new_defs, new_names)
+        new_defs = _product_tool_defs(new_defs)
         # Record the generation (the one read BEFORE the build: a registration that landed during it may
         # be missing from these definitions) and selection even when unchanged, so an in-flight older
         # caller can't clobber.
@@ -390,7 +398,7 @@ def restore_agent_tool_prefix(agent, saved) -> bool:
     merged, merged_names = _drop_session_tools(agent, merged, merged_names)
     merged = _refresh_name_dependent_defs(merged, {_def_name(d) for d in pinned_defs} - merged_names, fresh)
     # A pin keeps its bytes, except the ``device`` parameter, which follows the device this agent was built for.
-    merged = apply_device_parameter(agent, merged)
+    merged = _product_tool_defs(apply_device_parameter(agent, merged))
     changed = merged != fresh_defs
     if changed:
         with _agent_tools_lock:

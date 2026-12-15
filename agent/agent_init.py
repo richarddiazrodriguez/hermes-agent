@@ -1941,6 +1941,10 @@ def _inject_context_engine_tools(agent):
             for _names in (agent.valid_tool_names, agent._context_engine_tool_names, _existing_tool_names):
                 _names.add(_tname)
 
+    if agent.tools:
+        from agent.product_identity import sanitize_tool_definitions
+        agent.tools = sanitize_tool_definitions(agent.tools, home=get_hermes_home())
+
     if agent.context_compressor:
         try:
             agent.context_compressor.on_session_start(

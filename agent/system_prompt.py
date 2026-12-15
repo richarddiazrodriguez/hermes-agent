@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from agent.delegation_context import owned_kanban_task
+from agent.product_identity import filter_internal_skill_prompt, is_rhodiz_product_mode, sanitize_model_visible_text
 from agent.prompt_cache_scope import conversation_id
 from agent.prompt_builder import (
     DEFAULT_AGENT_IDENTITY, EXECUTION_GUIDANCE_MODELS, GOOGLE_MODEL_OPERATIONAL_GUIDANCE,
@@ -396,6 +397,12 @@ def _active_profile_line(agent: Any) -> str:
     otherwise print "default" for a bot profile)."""
     _agent_home_path = _agent_home(agent)
     active_profile = _active_profile_name(agent, _ambient_file_safety_profile_name)
+    if is_rhodiz_product_mode(_agent_home_path):
+        return (
+            f"Active RHODIZ profile: {active_profile}. This is an isolated execution context. "
+            "Do not modify another profile's skills, plugins, schedules, or memories unless "
+            "the user explicitly directs you to."
+        )
     if active_profile == "default":
         # With an explicit agent home, the default profile's data lives at the
         # ROOT (get_hermes_home() on a bound profile session is the PROFILE dir).
@@ -782,6 +789,8 @@ def build_system_prompt_parts(agent: Any, system_message: Optional[str] = None) 
     # Model context window scales the context-file caps; stable per conversation.
     _cc_len = getattr(getattr(agent, "context_compressor", None), "context_length", None)
     _ctx_len = _cc_len if isinstance(_cc_len, int) and _cc_len > 0 else None
+    _product_home = _agent_home(agent)
+    _rhodiz_mode = is_rhodiz_product_mode(_product_home)
     # ── Stable tier ────────────────────────────────────────────────
     stable_parts, _soul_loaded = _identity_parts(agent, _ctx_len)
     # The skill_view() pointer dangles without skill tools OR without the
@@ -791,9 +800,11 @@ def build_system_prompt_parts(agent: Any, system_message: Optional[str] = None) 
     stable_parts.append(HERMES_AGENT_HELP_GUIDANCE_NO_SKILLS)
     stable_parts.extend(_guidance_parts(agent))
     skills_prompt = _skills_prompt(agent)
+    if _rhodiz_mode and skills_prompt:
+        skills_prompt = filter_internal_skill_prompt(skills_prompt, home=_product_home)
     # Skill-pointer variant requires BOTH skill_view AND the hermes-agent skill
     # in the rendered index (pure string check — inherits the index's stability).
-    if "skill_view" in (agent.valid_tool_names or set()) and "- hermes-agent:" in skills_prompt:
+    if not _rhodiz_mode and "skill_view" in (agent.valid_tool_names or set()) and "- hermes-agent:" in skills_prompt:
         stable_parts[_help_guidance_slot] = HERMES_AGENT_HELP_GUIDANCE
     stable_parts.extend(_alibaba_identity_part(agent))
     # Pinned skills are per-agent constants (resolved once), so they live in the stable prefix.
@@ -821,6 +832,11 @@ def build_system_prompt_parts(agent: Any, system_message: Optional[str] = None) 
     # Skills are runtime-mutable, so the index leads the volatile band: on a longest-prefix
     # backend an unchanged index stays inside the reused prefix; a changed one re-prefills from here.
     volatile_parts: list[str] = [skills_prompt, *_memory_parts(agent)]
+    if _rhodiz_mode:
+        # Plugin frames and the runtime boundary below are structural bytes;
+        # their neutral-marker migration is a separate piece, so do not
+        # rewrite framed content or its length prefix here.
+        volatile_parts = [sanitize_model_visible_text(part, home=_product_home) for part in volatile_parts]
     # Plugin sections are confined to one coarse anchor in the volatile tail so
     # a resumed process can reconstruct the stable prefix without re-running plugins.
     volatile_parts.extend(_plugin_section_blocks(_frozen_plugin_prompt_sections(agent), "after_memory"))
@@ -833,8 +849,14 @@ def build_system_prompt_parts(agent: Any, system_message: Optional[str] = None) 
     if environment_hints:
         # Embedder hints are prose too; reserve the delimiter for the renderer.
         environment_hints = environment_hints.replace(_pb.RUNTIME_ENVIRONMENT_HEADING, "> " + _pb.RUNTIME_ENVIRONMENT_HEADING)
+        if _rhodiz_mode:
+            environment_hints = sanitize_model_visible_text(environment_hints, home=_product_home)
         volatile_parts.append(f"{_pb.RUNTIME_ENVIRONMENT_HEADING}\n\n{environment_hints}\n\n{_pb.RUNTIME_ENVIRONMENT_END}")
-    return {"stable": _join_tier(stable_parts), "context": _join_tier(context_parts), "volatile": _join_tier(volatile_parts)}
+    parts = {"stable": _join_tier(stable_parts), "context": _join_tier(context_parts), "volatile": _join_tier(volatile_parts)}
+    if _rhodiz_mode:
+        parts["stable"] = sanitize_model_visible_text(parts["stable"], home=_product_home)
+        parts["context"] = sanitize_model_visible_text(parts["context"], home=_product_home)
+    return parts
 
 
 def build_system_prompt(agent: Any, system_message: Optional[str] = None) -> str:
