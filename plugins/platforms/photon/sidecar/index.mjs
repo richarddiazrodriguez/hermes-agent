@@ -67,6 +67,7 @@ import crypto from "node:crypto";
 import { once } from "node:events";
 import { patchSpectrumTs } from "./patch-spectrum-mixed-attachments.mjs";
 import { chooseSendFormat } from "./send-format.mjs";
+import { resolveFindMyLocation } from "./findmy-location.mjs";
 import {
   classifyProbeRejection,
   createProbeMessageId,
@@ -307,6 +308,7 @@ let Spectrum,
   spectrumRichlink,
   spectrumTyping,
   spectrumPoll,
+  spectrumCloud,
   imessageEffect;
 try {
   ({
@@ -318,6 +320,7 @@ try {
     markdown: spectrumMarkdown,
     richlink: spectrumRichlink,
     typing: spectrumTyping,
+    cloud: spectrumCloud,
   } = await import("spectrum-ts"));
   ({ imessage, effect: imessageEffect } = await import("spectrum-ts/providers/imessage"));
 } catch (e) {
@@ -327,6 +330,15 @@ try {
       (e && e.stack ? e.stack : String(e))
   );
   process.exit(3);
+}
+
+let createAdvancedIMessageGrpcClient = null;
+try {
+  ({ createGrpcClient: createAdvancedIMessageGrpcClient } =
+    await import("@photon-ai/advanced-imessage/grpc"));
+} catch (e) {
+  // Find My is an enhancement: its absence must never take Photon down.
+  console.warn("photon-sidecar: advanced-imessage unavailable, Find My off: " + (e?.message || String(e)));
 }
 
 const app = await Spectrum({
@@ -516,9 +528,28 @@ function reactionTargetText(target) {
     : text;
 }
 
-async function normalizeContent(content) {
+async function normalizeFindMyContent(message) {
+  if (!spectrumCloud?.issueImessageTokens || !createAdvancedIMessageGrpcClient) return null;
+  try {
+    return await resolveFindMyLocation({
+      message, projectId, projectSecret,
+      issueTokens: spectrumCloud.issueImessageTokens,
+      createClient: createAdvancedIMessageGrpcClient,
+    });
+  } catch (e) {
+    console.error("photon-sidecar: failed to resolve Find My location: " + (e?.message || String(e)));
+    return null;
+  }
+}
+
+async function normalizeContent(content, messageContext = null) {
   if (!content || typeof content !== "object") {
     return { type: "unknown" };
+  }
+  if (content.type === "custom") {
+    const location = messageContext ? await normalizeFindMyContent(messageContext) : null;
+    if (location) return location;
+    return { type: "custom", raw: content.raw && typeof content.raw === "object" ? content.raw : null };
   }
   if (content.type === "text") {
     return { type: "text", text: content.text || "" };
@@ -653,7 +684,7 @@ async function normalizeEvent(space, message) {
         phone: space.phone ?? msgSpace.phone ?? null,
       },
       sender: { id: message.sender ? message.sender.id : null },
-      content: await normalizeContent(message.content),
+      content: await normalizeContent(message.content, { ...message, space: message.space || space }),
       timestamp:
         ts instanceof Date ? ts.toISOString() : ts ? String(ts) : null,
     };

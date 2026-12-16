@@ -11,6 +11,7 @@ import asyncio
 import base64
 import json
 import logging
+import math
 import os
 import re
 import secrets
@@ -461,6 +462,28 @@ def _format_richlink_content(content: dict[str, Any]) -> str:
     return "\n".join(parts) if parts else "[Photon rich link received with no URL]"
 
 
+def _format_location_content(content: dict[str, Any]) -> str:
+    """Render a Photon/Find My location as explicit model-readable context."""
+    raw_lat, raw_lon = content.get("latitude"), content.get("longitude")
+    try:
+        if isinstance(raw_lat, bool) or isinstance(raw_lon, bool):
+            raise ValueError
+        latitude, longitude = float(raw_lat), float(raw_lon)
+    except (TypeError, ValueError):
+        return "[Photon location received with invalid coordinates]"
+    if not (math.isfinite(latitude) and math.isfinite(longitude)
+            and -90 <= latitude <= 90 and -180 <= longitude <= 180):
+        return "[Photon location received with invalid coordinates]"
+    labels = [str(content.get(k) or "").strip()
+              for k in ("name", "shortAddress", "address", "longAddress")]
+    label = next((v for v in labels if v), "Shared location")
+    accuracy = content.get("accuracy")
+    suffix = (f"; accuracy ~{accuracy:g} m"
+              if isinstance(accuracy, (int, float)) and not isinstance(accuracy, bool)
+              and math.isfinite(accuracy) and accuracy >= 0 else "")
+    return f"[Location shared] {label} ({latitude:.6f}, {longitude:.6f}{suffix})"
+
+
 def _group_item_contents(content: dict[str, Any]) -> list[dict[str, Any]]:
     """The dict ``content`` of every well-formed item in a ``group`` payload."""
     items = (item.get("content") if isinstance(item, dict) else None for item in content.get("items") or [])
@@ -568,6 +591,10 @@ def _normalize_group_content(content: dict[str, Any]) -> _Normalized:
             text_parts.append(item_content.get("text") or "")
         elif item_type == "richlink":
             text_parts.append(_format_richlink_content(item_content))
+        elif item_type == "location":
+            text_parts.append(_format_location_content(item_content))
+            if mtype == MessageType.TEXT:
+                mtype = MessageType.LOCATION
         elif item_type:
             text_parts.append(f"[Photon content type not handled: {item_type}]")
     if media_urls and mtype == MessageType.TEXT:
@@ -580,6 +607,7 @@ _CONTENT_NORMALIZERS: dict[Any, Callable[[dict[str, Any]], _Normalized]] = {
     "text": lambda c: (c.get("text") or "", MessageType.TEXT, [], []),
     "attachment": _normalize_binary_payload, "voice": _normalize_binary_payload,
     "richlink": lambda c: (_format_richlink_content(c), MessageType.TEXT, [], []),
+    "location": lambda c: (_format_location_content(c), MessageType.LOCATION, [], []),
     "group": _normalize_group_content,
 }
 _BINARY_CONTENT_TYPES = {"attachment", "voice", "group"}  # may decode/cache media bytes → run off the event loop
@@ -606,6 +634,8 @@ def _mention_gate_text(content: dict[str, Any]) -> str:
         return content.get("text") or ""
     if ctype == "richlink":
         return _format_richlink_content(content)
+    if ctype == "location":
+        return _format_location_content(content)
     if ctype == "group":
         return "\n".join(part for part in map(_mention_gate_text, _group_item_contents(content)) if part)
     return ""
@@ -651,6 +681,11 @@ def _attachment_body(space_id: str, safe_path: str, *, kind: str, name: Optional
                      mime_type: Optional[str] = None, caption: Optional[str] = None) -> dict[str, Any]:
     """``/send-attachment`` body; spectrum-ts infers name/mimeType from the extension,
     so optional keys are only sent when Hermes supplied them."""
+    if kind == "voice":
+        # The iMessage provider normalizes voice bytes to M4A/AAC before
+        # upload; keep the source MIME, but name the artifact by its actual
+        # container or iOS renders M4A bytes under .ogg as 00:00.
+        name = "voice.m4a"
     body: dict[str, Any] = {
         "spaceId": space_id, "path": safe_path, "kind": "voice" if kind == "voice" else "attachment"}
     body.update({k: v for k, v in (("name", name), ("mimeType", mime_type), ("caption", caption)) if v})
@@ -1436,13 +1471,16 @@ class PhotonAdapter(BasePlatformAdapter):
 
     # send_animation: base falls back to send_image (iMessage renders GIFs inline as images).
 
-    async def _sidecar_try(self, path: str, body: dict[str, Any], what: str) -> bool:
-        """Soft-failing sidecar call: True on success, False (debug-logged) on any error."""
+    async def _sidecar_try(self, path: str, body: dict[str, Any], what: str,
+                           *, warn: bool = False) -> bool:
+        """Soft-failing sidecar call: True on success, False (logged) on any error."""
         try:
             await self._sidecar_call(path, body)
             return True
         except Exception as e:
-            logger.debug("[photon] %s failed: %s", what, e)
+            # A failed typing stop must leave a visible trace: this adapter
+            # swallows it itself, so no shared chokepoint ever sees it.
+            (logger.warning if warn else logger.debug)("[photon] %s failed: %s", what, e)
             return False
 
     async def send_typing(self, chat_id: str, metadata=None) -> None:
@@ -1454,7 +1492,7 @@ class PhotonAdapter(BasePlatformAdapter):
 
     async def stop_typing(self, chat_id: str) -> None:
         self._typing_last_sent.pop(chat_id, None)
-        await self._sidecar_try("/typing", {"spaceId": chat_id, "state": "stop"}, "stop_typing")
+        await self._sidecar_try("/typing", {"spaceId": chat_id, "state": "stop"}, "stop_typing", warn=True)
 
     # -- Reactions (tapbacks). Lifecycle hooks (👀 while processing, 👍/👎 on completion)
     # are opt-in via PHOTON_REACTIONS — noisy on a personal channel.

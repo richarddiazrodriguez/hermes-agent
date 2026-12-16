@@ -7,13 +7,15 @@
   "main": "index.mjs",
   "scripts": {
     "start": "node index.mjs",
-    "postinstall": "node patch-spectrum-mixed-attachments.mjs"
+    "postinstall": "node patch-spectrum-mixed-attachments.mjs",
+    "test": "node --test test/*.test.mjs"
   },
   "engines": {
     "node": ">=18.17"
   },
   "dependencies": {
-    "spectrum-ts": "12.10.1"
+    "@photon-ai/advanced-imessage": "2.5.0",
+    "spectrum-ts": "12.18.0"
   },
   "overrides": {
     "undici": "7.30.1",
