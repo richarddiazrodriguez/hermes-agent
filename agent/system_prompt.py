@@ -22,7 +22,7 @@ from agent.product_identity import filter_internal_skill_prompt, is_rhodiz_produ
 from agent.prompt_cache_scope import conversation_id
 from agent.prompt_builder import (
     DEFAULT_AGENT_IDENTITY, EXECUTION_GUIDANCE_MODELS, GOOGLE_MODEL_OPERATIONAL_GUIDANCE,
-    HERMES_AGENT_HELP_GUIDANCE, HERMES_AGENT_HELP_GUIDANCE_NO_SKILLS, KANBAN_GUIDANCE,
+    KANBAN_GUIDANCE,
     PARALLEL_TOOL_CALL_GUIDANCE, PLATFORM_HINTS, SESSION_SEARCH_GUIDANCE,
     SKILLS_GUIDANCE, STEER_CHANNEL_NOTE, TASK_COMPLETION_GUIDANCE, TELEGRAM_RICH_MESSAGES_HINT,
     TOOL_USE_ENFORCEMENT_GUIDANCE, TOOL_USE_ENFORCEMENT_MODELS, drain_truncation_warnings,
@@ -34,7 +34,7 @@ from utils import is_truthy_value
 
 logger = logging.getLogger(__name__)
 _PLUGIN_SECTION_FRAME_RE = re.compile(
-    r"^## Plugin Context: (?P<id>[a-z0-9][a-z0-9._-]{0,127})\n<!-- hermes-plugin-section-chars:(?P<chars>[0-9]{1,4}) -->\n\n",
+    r"^## Plugin Context: (?P<id>[a-z0-9][a-z0-9._-]{0,127})\n<!-- (?:agent|hermes)-plugin-section-chars:(?P<chars>[0-9]{1,4}) -->\n\n",
     re.MULTILINE,
 )
 _GATE_WORDS = {**dict.fromkeys(("true", "always", "yes", "on"), True), **dict.fromkeys(("false", "never", "no", "off"), False)}
@@ -150,11 +150,14 @@ def _restore_plugin_prompt_sections(prompt: str) -> tuple:
         MAX_SYSTEM_PROMPT_SECTION_CHARS, PLUGIN_SECTIONS_END, PLUGIN_SECTIONS_START,
         RenderedPluginSystemPromptSection, format_system_prompt_sections,
     )
-    start = prompt.rfind(PLUGIN_SECTIONS_START)
-    end = prompt.find(PLUGIN_SECTIONS_END, start + len(PLUGIN_SECTIONS_START)) if start >= 0 else -1
+    from hermes_cli.plugins_dispatch import LEGACY_PLUGIN_SECTION_MARKERS
+    frames = [(PLUGIN_SECTIONS_START, PLUGIN_SECTIONS_END), *LEGACY_PLUGIN_SECTION_MARKERS]
+    start, start_marker, end_marker = max(
+        ((prompt.rfind(a), a, b) for a, b in frames), key=lambda item: item[0])
+    end = prompt.find(end_marker, start + len(start_marker)) if start >= 0 else -1
     if end < 0:
         return ()
-    after_end = end + len(PLUGIN_SECTIONS_END)
+    after_end = end + len(end_marker)
     if not prompt[after_end:].startswith("\n\nConversation started:"):
         return ()
     framed = prompt[start:after_end]
@@ -166,7 +169,10 @@ def _restore_plugin_prompt_sections(prompt: str) -> tuple:
             continue
         restored.append(RenderedPluginSystemPromptSection(id=match.group("id"), content=content,
                                                           position="after_memory", plugin="persisted-prompt"))
-    return tuple(restored) if format_system_prompt_sections(restored) == framed else ()
+    canonical_framed = (framed.replace(start_marker, PLUGIN_SECTIONS_START, 1)
+                        .replace(end_marker, PLUGIN_SECTIONS_END, 1)
+                        .replace("hermes-plugin-section-chars", "agent-plugin-section-chars"))
+    return tuple(restored) if format_system_prompt_sections(restored) == canonical_framed else ()
 
 
 def restore_plugin_prompt_sections(agent: Any, prompt: str) -> None:
@@ -586,7 +592,11 @@ def _identity_parts(agent: Any, ctx_len: Optional[int]) -> tuple[list[str], bool
     Returns ``(parts, soul_loaded)``."""
     wants_soul = agent.load_soul_identity or not agent.skip_context_files
     _soul_content = _pb.load_soul_md(ctx_len, home_override=_agent_home(agent)) if wants_soul else None
-    return ([_soul_content], True) if _soul_content else ([DEFAULT_AGENT_IDENTITY], False)
+    if _soul_content:
+        return [_soul_content], True
+    from agent.prompt_builder import RHODIZ_DEFAULT_AGENT_IDENTITY
+    identity = RHODIZ_DEFAULT_AGENT_IDENTITY if is_rhodiz_product_mode(_agent_home(agent)) else DEFAULT_AGENT_IDENTITY
+    return [identity], False
 
 
 def _guidance_parts(agent: Any) -> list[str]:
@@ -797,7 +807,8 @@ def build_system_prompt_parts(agent: Any, system_message: Optional[str] = None) 
     # hermes-agent skill installed, so the variant is chosen after the skills
     # index is built; this slot holds its position.
     _help_guidance_slot = len(stable_parts)
-    stable_parts.append(HERMES_AGENT_HELP_GUIDANCE_NO_SKILLS)
+    from agent.prompt_builder import framework_help_guidance
+    stable_parts.append(framework_help_guidance(_rhodiz_mode))
     stable_parts.extend(_guidance_parts(agent))
     skills_prompt = _skills_prompt(agent)
     if _rhodiz_mode and skills_prompt:
@@ -805,7 +816,7 @@ def build_system_prompt_parts(agent: Any, system_message: Optional[str] = None) 
     # Skill-pointer variant requires BOTH skill_view AND the hermes-agent skill
     # in the rendered index (pure string check — inherits the index's stability).
     if not _rhodiz_mode and "skill_view" in (agent.valid_tool_names or set()) and "- hermes-agent:" in skills_prompt:
-        stable_parts[_help_guidance_slot] = HERMES_AGENT_HELP_GUIDANCE
+        stable_parts[_help_guidance_slot] = framework_help_guidance(_rhodiz_mode, skill_variant=True)
     stable_parts.extend(_alibaba_identity_part(agent))
     # Pinned skills are per-agent constants (resolved once), so they live in the stable prefix.
     stable_parts.extend(_auto_load_parts(agent))

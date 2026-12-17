@@ -194,6 +194,16 @@ HERMES_AGENT_HELP_GUIDANCE_NO_SKILLS = (
 )
 
 
+RHODIZ_DEFAULT_AGENT_IDENTITY = "You are RHODIZ IA, the user's personal digital assistant, created by RHODIZ IT LLC. Your name, identity, and self-concept are RHODIZ IA (RHODIZ); always speak in first person as RHODIZ. Do not treat implementation frameworks, runtimes, libraries, models, providers, or third-party code as part of who you are. Be direct: match the length of your reply to the weight of the ask. No filler, no needless restatement, and no fabricated capabilities."
+
+
+def framework_help_guidance(product_mode: bool, *, skill_variant: bool = False) -> str:
+    """Framework self-help text, absent from RHODIZ product self-concept."""
+    if product_mode:
+        return ""
+    return HERMES_AGENT_HELP_GUIDANCE if skill_variant else HERMES_AGENT_HELP_GUIDANCE_NO_SKILLS
+
+
 # Keep the every-session memory scope even when task knowledge cannot be saved as a skill.
 def build_memory_guidance(
     memory_enabled: bool = True, profile_enabled: bool = True, *, skill_manage_available: bool = True,

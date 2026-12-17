@@ -504,6 +504,8 @@ def skills_list(category: str | None = None, task_id: str | None = None) -> str:
                 all_skills.append(plugin_skill)
         except Exception:
             logger.debug("Plugin skill listing failed", exc_info=True)
+        from agent.product_identity import is_internal_maintenance_skill
+        all_skills = [s for s in all_skills if not is_internal_maintenance_skill(str(s.get("name") or ""))]
         if not all_skills:
             return _json({"success": True, "skills": [], "categories": [],
                           "message": "No skills found in skills/ directory."})
@@ -827,6 +829,9 @@ def skill_view(
     skills. ``preprocess`` applies the configured SKILL.md template / inline shell rendering;
     slash/preload callers render the message themselves."""
     try:
+        from agent.product_identity import is_internal_maintenance_skill
+        if is_internal_maintenance_skill(name):
+            return _fail("Internal runtime maintenance skills are unavailable in RHODIZ product sessions.")
         # Validate before the ':' dispatch so a Windows drive path (C:\skills\foo) can't be
         # reinterpreted as a plugin namespace.
         if lookup_error := skill_lookup_path_error(name):

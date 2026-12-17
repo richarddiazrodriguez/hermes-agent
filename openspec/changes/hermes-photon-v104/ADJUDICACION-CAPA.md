@@ -18,3 +18,6 @@ External plugins rhodiz-core, rhodiz-identity, rhodiz-memoryos, rhodiz-security,
 
 ## Verdict
 Candidate is NOT complete and NOT ready as a closed candidate for an independent automator. Porting the missing gateway/identity pieces textually is unsafe: v1.0.4 moved plugin constants, tool snapshot and prompt assembly, and product mode is detected from the deployed SOUL. Each piece needs red tests first in VM105.
+
+## 1905 author pass (2026-12-16, still NOT complete/certified)
+Ported adapted, red tests first: SOUL/default_soul (exact upstream auto-seed legacy), product-mode default identity + no framework help (prompt_builder/system_prompt; non-product upstream preserved), plugin section 8k/16k + neutral markers with hermes/rhodiz persisted-frame recovery, rhodiz_tools alias in remote per-call/local kernel/remote kernel + failure hint, skills_list/skill_view internal-manual boundary, pytest asyncio fixture scope. Already in v1.0.4, guard tests added: cron session finalization disarm (scheduler_bookkeeping) and Photon stop_typing warning. NOT touched: gateway_turn_handler hook, gateway/run, base, helpers, slash, streaming_tts, shared voice, WhatsApp, send_message_tool shared platform dispatch (Photon native-media allowlist left for coordination), Codex transport identity fallbacks. External plugins/systemd still not vendored; hook contract still absent.

@@ -125,13 +125,19 @@ def _policy_error_block_directive(
 # System-prompt sections are tightly bounded: they become high-trust prompt bytes charged every turn.
 SYSTEM_PROMPT_SECTION_POSITIONS = frozenset({"after_memory"})
 DEFAULT_SYSTEM_PROMPT_SECTION_MAX_CHARS = 4_000
-MAX_SYSTEM_PROMPT_SECTION_CHARS = 4_000
+# Explicitly budgeted high-trust product persona may use 8k; generic default stays 4k.
+MAX_SYSTEM_PROMPT_SECTION_CHARS = 8_000
 MAX_SYSTEM_PROMPT_SECTIONS = 32
-MAX_SYSTEM_PROMPT_SECTIONS_TOTAL_CHARS = 8_000
+MAX_SYSTEM_PROMPT_SECTIONS_TOTAL_CHARS = 16_000
 _SYSTEM_PROMPT_SECTION_ID_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,127}$")
 _SYSTEM_PROMPT_SECTION_HEADING_PREFIX = "## Plugin Context: "
-PLUGIN_SECTIONS_START = "<!-- hermes-plugin-sections:start -->"
-PLUGIN_SECTIONS_END = "<!-- hermes-plugin-sections:end -->"
+PLUGIN_SECTIONS_START = "<!-- agent-plugin-sections:start -->"
+PLUGIN_SECTIONS_END = "<!-- agent-plugin-sections:end -->"
+# Persisted prompts only: never emitted again.
+LEGACY_PLUGIN_SECTION_MARKERS = (
+    ("<!-- hermes-plugin-sections:start -->", "<!-- hermes-plugin-sections:end -->"),
+    ("<!-- rhodiz-plugin-sections:start -->", "<!-- rhodiz-plugin-sections:end -->"),
+)
 
 
 def is_valid_system_prompt_section_id(value: Any) -> bool:
@@ -143,7 +149,7 @@ def format_system_prompt_section(section_id: str, content: str) -> str:
     """Render an auditable, length-framed block recoverable from the full prompt."""
     return (
         f"{_SYSTEM_PROMPT_SECTION_HEADING_PREFIX}{section_id}\n"
-        f"<!-- hermes-plugin-section-chars:{len(content)} -->\n\n{content}")
+        f"<!-- agent-plugin-section-chars:{len(content)} -->\n\n{content}")
 
 
 def format_system_prompt_sections(sections: list) -> str:
@@ -793,7 +799,7 @@ class PluginDispatchMixin:
         text = value.strip()
         if not text:
             return None
-        if PLUGIN_SECTIONS_START in text or PLUGIN_SECTIONS_END in text:
+        if any(m in text for pair in ((PLUGIN_SECTIONS_START, PLUGIN_SECTIONS_END), *LEGACY_PLUGIN_SECTION_MARKERS) for m in pair):
             _skip("contained a reserved persistence marker and was skipped")
             return None
         if len(text) > section.max_chars:

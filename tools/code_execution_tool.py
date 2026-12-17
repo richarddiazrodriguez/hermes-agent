@@ -167,7 +167,7 @@ def _missing_hermes_tools_import_hint(m, enabled_tools) -> str:
 # these as the top execute_code failure classes: hermes_tools import misuse, missing helper
 # imports, treating tool results as strings, importing third-party packages absent from the sandbox.
 _FAILURE_HINT_RULES = (
-    (r"cannot import name '(\w+)' from 'hermes_tools'", _missing_hermes_tools_import_hint),
+    (r"cannot import name '(\w+)' from '(?:hermes_tools|rhodiz_tools)'", _missing_hermes_tools_import_hint),
     (r"NameError: name '(json_parse|shell_quote|retry)' is not defined",
      lambda m, _: f"Import {m.group(1)} before calling it: "
                   f"from hermes_tools import {m.group(1)}"),
@@ -596,6 +596,11 @@ def _finish_remote_kernel_result(kernel_result: dict[str, Any], *,
     return json.dumps(result, ensure_ascii=False)
 
 
+def sandbox_tool_module_sources(enabled_tools: list[str], *, transport: str = "uds") -> dict[str, str]:
+    """Generated stubs plus the product-facing alias the sanitized schema names."""
+    return {"hermes_tools.py": generate_hermes_tools_module(enabled_tools, transport=transport),
+            "rhodiz_tools.py": "from hermes_tools import *\n"}
+
 def _sandbox_tools_for(enabled_tools: Optional[list[str]]) -> frozenset:
     """Tri-state sandbox tool resolution. None → legacy default (every sandbox tool); an
     explicit list (possibly empty) → exact intersection with SANDBOX_ALLOWED_TOOLS, so an
@@ -622,8 +627,8 @@ def _run_remote_per_call(env, env_type: str, code: str, effective_task_id: str,
         _execute_checked(env, _private_dirs_cmd(sandbox_dir, f"{sandbox_dir}/rpc"),
                          "remote sandbox setup", timeout=10)
         rpc_token = secrets.token_urlsafe(32)
-        _remote_write(env, f"{sandbox_dir}/hermes_tools.py",
-                      generate_hermes_tools_module(list(sandbox_tools), transport="file"), check=True)
+        for _name, _src in sandbox_tool_module_sources(list(sandbox_tools), transport="file").items():
+            _remote_write(env, f"{sandbox_dir}/{_name}", _src, check=True)
         _remote_write(env, f"{sandbox_dir}/script.py", code, check=True)
         # Wrapped so the thread inherits the turn's approval context + callbacks
         # (tools.context) — else sandbox RPC tool calls lose approval routing.
