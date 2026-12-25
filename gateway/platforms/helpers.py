@@ -135,6 +135,20 @@ class TextBatchAggregator:
 
     def enqueue(self, event: "MessageEvent", key: str) -> None:
         """Add *event* to the pending batch for *key*."""
+        # Sender isolation INSIDE the aggregator (RHODIZ patch
+        # hermes-gateway-rafaga-identidad-20261119): the caller keys
+        # batches by session, and a shared group session would
+        # otherwise fuse two senders into one turn — the pending-slot
+        # guard in base.py refuses exactly that fusion. The pending
+        # slot is therefore sub-keyed by (platform, sender): bursts
+        # only ever fuse within one sender, whatever the session key
+        # says. Events without a sender keep the bare key.
+        source = getattr(event, "source", None)
+        sender_id = getattr(source, "user_id", None)
+        if sender_id:
+            platform = getattr(source, "platform", None)
+            platform_name = getattr(platform, "value", platform)
+            key = f"{key}\x1f{platform_name}:{sender_id}"
         chunk_len = len(event.text or "")
         existing = self._pending.get(key)
         if not existing:
@@ -143,6 +157,36 @@ class TextBatchAggregator:
         else:
             existing.text = f"{existing.text}\n{event.text}"
             existing._last_chunk_len = chunk_len  # type: ignore[attr-defined]
+            # Preserve the fused message's identity and move the anchor
+            # to it: the burst's anchor is the LAST message, consistent
+            # with the shared busy-text debounce in base.py (before this
+            # patch this aggregator kept the FIRST message's id and
+            # dropped the fused ones in silence). (RHODIZ patch
+            # hermes-gateway-rafaga-identidad-20261119.)
+            from gateway.platforms.base import (
+                _normalize_message_id,
+                _record_merged_message_ids,
+            )
+
+            fused_ids = _record_merged_message_ids(existing, event)
+            # Anchor + reply_to, the base's exact block (pending-slot
+            # text branch): the anchor moves only when the NORMALIZED
+            # incoming id is non-empty — an id of 0 ("0") still moves
+            # it; an exotic id never does — identically in every site.
+            latest_message_id = _normalize_message_id(
+                getattr(event, "message_id", None)
+            )
+            latest_anchor = latest_message_id or _normalize_message_id(
+                getattr(event, "reply_to_message_id", None)
+            )
+            if latest_message_id:
+                existing.message_id = latest_message_id
+            if latest_anchor and hasattr(existing, "reply_to_message_id"):
+                existing.reply_to_message_id = latest_anchor
+            logger.info(
+                "[TextBatchAggregator] burst merge: key %r fused ids %s; anchor %r",
+                key, fused_ids, existing.message_id,
+            )
 
         # Cancel prior flush timer, start a new one
         prior = self._pending_tasks.get(key)
