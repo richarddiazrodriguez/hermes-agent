@@ -121,18 +121,26 @@ def sanitize_model_visible_text(text: str, *, home: str | Path | None = None) ->
     # Bare domains (no scheme) are provenance too, and must not survive as
     # ``internal-runtime.nousresearch.com`` (panel A1-F2).
     out = re.sub(r"[^\s)\]>]*nousresearch\.[a-z]{2,}[^\s)\]>]*", "RHODIZ internal documentation", out, flags=re.IGNORECASE)
-    out = re.sub(r"\bNous[\s\-_]+Research\b", "upstream developers", out, flags=re.IGNORECASE)
+    out = re.sub(r"\bNous" + _SEP_CLASS + r"+Research\b", "upstream developers", out, flags=re.IGNORECASE)
     # Glued camel form (automator v2): ``NousResearch`` with no separator.
     out = re.sub(r"\bNousResearch\b", "upstream developers", out, flags=re.IGNORECASE)
     out = re.sub(r"\bNous\b", "upstream developers", out, flags=re.IGNORECASE)
     out = re.sub(r"\bhermes-agent(?:-[A-Za-z0-9_.-]+)?\b", "internal-runtime", out, flags=re.IGNORECASE)
     out = re.sub(r"\bHermes\s+Agent\b", "RHODIZ IA", out, flags=re.IGNORECASE)
-    # Separator/digit-glued agent forms (automator v2): ``hermes_agent``,
-    # ``HERMES_AGENT``, ``hermes2agent``. These are constructions of the
-    # brand, never filenames (the underscore/digit makes a word character
-    # run, so the plain ``\bhermes\b`` rules below cannot see them).
-    out = re.sub(r"\bhermes\d+[\s\-_]*agent\b", "internal-runtime", out, flags=re.IGNORECASE)
-    out = re.sub(r"\bhermes_+agent\b", "internal-runtime", out, flags=re.IGNORECASE)
+    # Separator/digit-glued agent forms (automator v2; normalized in v3 of
+    # the automator's rounds): ``hermes_agent``, ``HERMES_AGENT``,
+    # ``hermes2agent``, and the separator-before-digit family
+    # ``hermes_2_agent`` / ``hermes_2agent`` / ``hermes_-agent``. Detection
+    # collapses the separator/digit gap between the brand and its suffix
+    # (one shared gap class with the gate, so gate and sanitizer cannot
+    # disagree), instead of enumerating spellings. These are constructions
+    # of the brand, never filenames (the underscore/digit makes a word
+    # character run, so the plain ``\bhermes\b`` rules below cannot see
+    # them).
+    out = re.sub(r"\bhermes" + _BRAND_GAP_CLASS + r"*agent\b", "internal-runtime", out, flags=re.IGNORECASE)
+    # Separator before a bare digit (``hermes_2``, ``hermes__2024``): the
+    # same normalized construction without the ``agent`` suffix.
+    out = re.sub(r"\bhermes" + _SEP_CLASS + r"*(?=\d)", "internal-runtime", out, flags=re.IGNORECASE)
     # Glued forms (panel A2-F4): ``hermesagent``, ``hermes2``, ``hermes/agent``.
     out = re.sub(r"\bhermesagent\b", "internal-runtime", out, flags=re.IGNORECASE)
     out = re.sub(r"\bhermes(?=\d+\b)", "internal-runtime", out, flags=re.IGNORECASE)
@@ -170,7 +178,12 @@ def sanitize_tool_definitions(tools: list[dict], *, home: str | Path | None = No
 # directory (``data\hermes\x.txt``), name operator files. They are exempt
 # from both the gate and the sanitizer. Extensions are an explicit set so
 # brand-shaped words such as ``hermes.framework`` or ``hermes.com`` are NOT
-# exempted: those read as provenance, not as files.
+# exempted: those read as provenance, not as files. The exemption also
+# covers compound extensions (``hermes.tar.gz``) and stems where the brand
+# is one hyphen-separated name component (``my-hermes.txt``,
+# ``hermes-notes.txt``) — but never a stem that is itself the brand
+# construction (``hermes-agent``, ``hermes-2``), which stays provenance
+# even with a file extension glued on (automator v3, F-C).
 _FILE_EXTENSIONS = frozenset({
     "txt", "md", "markdown", "rst", "log", "csv", "tsv", "json", "jsonl",
     "yaml", "yml", "toml", "ini", "cfg", "conf", "pdf", "doc", "docx",
@@ -183,6 +196,50 @@ _TOKEN_EDGE_PUNCT = ".,;:!?)]}>\"'"
 _TOKEN_LEAD_PUNCT = "([{\"'<"
 
 
+def _strip_extension_chain(low: str) -> str | None:
+    """Strip a trailing chain of known file extensions (compound archives
+    such as ``hermes.tar.gz`` included); return the remaining stem, or
+    ``None`` when the name does not end in a known file extension."""
+    stem = low
+    stripped = False
+    while "." in stem:
+        head, ext = stem.rsplit(".", 1)
+        if not head or ext not in _FILE_EXTENSIONS:
+            break
+        stem = head
+        stripped = True
+    return stem if stripped else None
+
+
+def _stem_is_exempt(stem: str) -> bool:
+    """Whether a filename stem names an operator file, not the brand.
+
+    The bare brand (``hermes``) and the brand as one hyphen-separated
+    component of a longer name (``my-hermes``, ``hermes-notes``) are
+    filenames. A stem that is itself the brand construction — the brand
+    followed by digits and/or ``agent`` (``hermes-agent``, ``hermes-2``,
+    ``hermes-2-agent``, also as a component run: ``my-hermes-agent``) —
+    stays provenance, extension or not.
+    """
+    if stem == "hermes":
+        return True
+    if "-" not in stem:
+        return False
+    parts = stem.split("-")
+    if "hermes" not in parts:
+        return False
+    squeezed = stem.replace("-", "")
+    if squeezed == "hermesagent" or re.fullmatch(r"hermes\d+(agent)?", squeezed):
+        return False
+    for i, part in enumerate(parts):
+        if part != "hermes":
+            continue
+        rest = [p for p in parts[i + 1:] if not p.isdigit()]
+        if rest and rest[0] == "agent":
+            return False
+    return True
+
+
 def _is_exempt_token(token: str) -> bool:
     core = str(token).strip(_TOKEN_LEAD_PUNCT).rstrip(_TOKEN_EDGE_PUNCT)
     if not core:
@@ -190,16 +247,14 @@ def _is_exempt_token(token: str) -> bool:
     low = core.lower()
     if "/" in low or "\\" in low:
         parts = [p for p in re.split(r"[/\\]", low) if p]
-        if not parts or "." not in parts[-1]:
+        if not parts:
             return False
-        stem, ext = parts[-1].rsplit(".", 1)
-        if ext not in _FILE_EXTENSIONS or not stem:
+        stem = _strip_extension_chain(parts[-1])
+        if stem is None:
             return False
-        return stem == "hermes" or "hermes" in parts[:-1]
-    if "." in low:
-        stem, ext = low.rsplit(".", 1)
-        return stem == "hermes" and ext in _FILE_EXTENSIONS
-    return False
+        return _stem_is_exempt(stem) or "hermes" in parts[:-1]
+    stem = _strip_extension_chain(low)
+    return stem is not None and _stem_is_exempt(stem)
 
 
 _EXEMPT_PLACEHOLDER_RE = re.compile(r"\x00EXEMPT(\d+)\x00")
@@ -231,14 +286,25 @@ def _restore_exempt_tokens(text: str, saved: list[str]) -> str:
 # ``NousResearch`` and ``nousresearch.<any TLD>`` are all covered, while
 # innocent words and filenames that merely contain the brand as a substring
 # (``hermesville``, ``hermes_notes.txt``) do not trip the gate (A1-F3/A2-F5).
+# The separator/digit gap is normalized on BOTH sides of the digit, so the
+# separator-before-digit family (``hermes_2_agent``, ``hermes_2``) is the
+# same construction, not a new spelling (automator v3, F-A).
 _SEP_CLASS = r"[\s\-_‐-―]"
+# Normalization gap: between the brand and its suffix, any interleaving of
+# separators and digits is the same construction (``hermes2agent``,
+# ``hermes_2_agent``, ``hermes_2agent``, ``hermes_-agent``). Detection
+# collapses that gap — the token is judged on its normalized form — instead
+# of enumerating spellings, and the gate and the sanitizer share this one
+# class so they cannot disagree (automator v3, F-A/F-B).
+_BRAND_GAP_CLASS = r"[\s\-_‐-―0-9]"
 _PROVENANCE_PATTERNS = (
     (re.compile(r"nousresearch\.[a-z]{2,}", re.IGNORECASE), "nousresearch domain"),
     (re.compile(r"nous" + _SEP_CLASS + r"+research", re.IGNORECASE), "nous research"),
     (re.compile(r"\bnousresearch\b", re.IGNORECASE), "nousresearch"),
     (re.compile(r"\bnous\b", re.IGNORECASE), "nous"),
     (re.compile(r"\bhermesagent\b", re.IGNORECASE), "hermesagent"),
-    (re.compile(r"\bhermes\d*" + _SEP_CLASS + r"*agent\b", re.IGNORECASE), "hermes agent"),
+    (re.compile(r"\bhermes" + _BRAND_GAP_CLASS + r"*agent\b", re.IGNORECASE), "hermes agent"),
+    (re.compile(r"\bhermes" + _SEP_CLASS + r"*\d", re.IGNORECASE), "hermes<digit>"),
     (re.compile(r"\bhermes\d+", re.IGNORECASE), "hermes<digit>"),
     (re.compile(r"\bhermes\b", re.IGNORECASE), "hermes"),
 )
