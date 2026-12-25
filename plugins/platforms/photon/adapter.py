@@ -2224,7 +2224,11 @@ class PhotonAdapter(BasePlatformAdapter):
                 "/typing", {"spaceId": chat_id, "state": "stop"}
             )
         except Exception as e:
-            logger.debug("[photon] stop_typing failed: %s", e)
+            # WARNING, not debug (2026-11-16): this adapter swallows the
+            # failure itself, so the shared chokepoint in base.py never
+            # sees it — a failed typing stop must leave a trace, not
+            # silence (REACCIONES-20261116/typing-sin-liberar).
+            logger.warning("[photon] stop_typing failed: %s", e)
 
     # -- Reactions (tapbacks) -----------------------------------------------
     #
