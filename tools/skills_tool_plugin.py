@@ -27,6 +27,18 @@ def _json(payload: dict) -> str:
 
 
 def _fail(error: str, **extra) -> str:
+    # Panel A2-F3: skill errors/hints are model-visible. In RHODIZ product mode
+    # they pass the same sanitizer as the prompt and tool schemas.
+    try:
+        from agent.product_identity import sanitize_model_visible_text
+
+        error = sanitize_model_visible_text(error)
+        extra = {
+            k: (sanitize_model_visible_text(v) if isinstance(v, str) else v)
+            for k, v in extra.items()
+        }
+    except Exception:
+        pass
     return _json({"success": False, "error": error, **extra})
 
 

@@ -38,6 +38,17 @@ def _def_name(tool_def: dict) -> str:
     return (tool_def.get("function") or {}).get("name", "")
 
 
+def _sanitize_defs(defs):
+    """Panel A2-F7: definitions (re)injected after the initial build must pass
+    the same product-mode sanitizer as the build-time definitions."""
+    try:
+        from agent.product_identity import sanitize_tool_definitions
+
+        return sanitize_tool_definitions(list(defs))
+    except Exception:
+        return defs
+
+
 def _agent_tool_defs(agent) -> list:
     return list(getattr(agent, "tools", None) or [])
 
@@ -155,7 +166,7 @@ def _publish_tool_snapshot(
             or (content_aware and _tool_defs_content_changed(agent, new_defs))
         )
         if changed:
-            agent.tools = new_defs
+            agent.tools = _sanitize_defs(new_defs)
             agent.valid_tool_names = new_names
             if effective_engine is not None and isinstance(engine_names, set):
                 engine_names.clear()
@@ -594,7 +605,7 @@ def restore_agent_tool_prefix(agent, saved) -> bool:
     changed = merged != fresh_defs
     with _agent_tools_lock:
         if changed:
-            agent.tools = merged
+            agent.tools = _sanitize_defs(merged)
             agent.valid_tool_names = merged_names
             _eng = getattr(agent, "_context_engine_tool_names", None)
             if isinstance(_eng, set):

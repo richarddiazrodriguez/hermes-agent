@@ -168,6 +168,9 @@ def _missing_hermes_tools_import_hint(m, enabled_tools) -> str:
 # these as the top execute_code failure classes: hermes_tools import misuse, missing helper
 # imports, treating tool results as strings, importing third-party packages absent from the sandbox.
 _FAILURE_HINT_RULES = (
+    (r"ModuleNotFoundError: No module named 'hermes_tools'",
+     lambda m, _: "The rhodiz_tools alias could not load because its base module is missing "
+                  "in this sandbox. Retry with reset=true so both modules are regenerated."),
     (r"cannot import name '(\w+)' from '(?:hermes_tools|rhodiz_tools)'", _missing_hermes_tools_import_hint),
     (r"NameError: name '(json_parse|shell_quote|retry)' is not defined",
      lambda m, _: f"Import {m.group(1)} before calling it: "
@@ -192,7 +195,14 @@ def _sandbox_failure_hint(stderr_text: str, enabled_tools=None) -> Optional[str]
         for pattern, fmt in _FAILURE_HINT_RULES:
             m = re.search(pattern, window)
             if m:
-                return fmt(m, enabled_tools)
+                hint = fmt(m, enabled_tools)
+                # Panel A2-F3/A1-F8: hints are model-visible; in RHODIZ product
+                # mode they must name the product alias, not the internal module.
+                try:
+                    from agent.product_identity import sanitize_model_visible_text
+                    return sanitize_model_visible_text(hint)
+                except Exception:
+                    return hint
     except Exception:
         return None
     return None

@@ -230,14 +230,20 @@ def spawn_background_process(
             result_data["approval"] = approval_note
         if pty_disabled_reason:
             result_data["pty_note"] = pty_disabled_reason
+        # Panel A2-F3: these notes are model-visible; sanitize in product mode.
+        try:
+            from agent.product_identity import sanitize_model_visible_text as _mv_sanitize
+        except Exception:
+            def _mv_sanitize(t):  # type: ignore
+                return t
         if auto_backgrounded:
-            result_data["auto_backgrounded"] = _AUTO_BACKGROUND_NOTE
+            result_data["auto_backgrounded"] = _mv_sanitize(_AUTO_BACKGROUND_NOTE)
         elif not notify_on_complete and not watch_patterns:
-            result_data["hint"] = _SILENT_BACKGROUND_HINT
+            result_data["hint"] = _mv_sanitize(_SILENT_BACKGROUND_HINT)
         if command and _looks_like_homebrew_ci_poller(command):
             existing = result_data.get("hint", "")
-            result_data["hint"] = (existing + "\n\n" + _HOMEBREW_CI_POLLER_HINT if existing
-                                   else _HOMEBREW_CI_POLLER_HINT)
+            result_data["hint"] = (existing + "\n\n" + _mv_sanitize(_HOMEBREW_CI_POLLER_HINT) if existing
+                                   else _mv_sanitize(_HOMEBREW_CI_POLLER_HINT))
 
         notify_on_complete, watch_patterns = _apply_async_support(
             proc_session, result_data, notify_on_complete, watch_patterns)

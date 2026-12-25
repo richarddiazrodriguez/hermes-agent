@@ -27,6 +27,10 @@ def _stored_prompt(model: str, provider: str) -> str:
 def store(tmp_path, monkeypatch):
     """A storage interface handle on a temp state.db, isolated from the live HERMES_HOME."""
     monkeypatch.setenv("HERMES_HOME", str(tmp_path / "hermes-home"))
+    # A2-F2 (panel Grupo A v2): these tests exercise switch/restore mechanics
+    # with upstream-identity stored prompts; the RHODIZ clean-context gate on
+    # restored prompts is covered by tests/agent/test_rhodiz_grupo_a_v2.py.
+    monkeypatch.setenv("RHODIZ_PRODUCT_MODE", "0")
     handle = open_persistence(profile_scope(home=tmp_path))
     yield handle
     handle.close()

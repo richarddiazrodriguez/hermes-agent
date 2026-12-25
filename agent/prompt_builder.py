@@ -196,6 +196,25 @@ DEFAULT_AGENT_IDENTITY = (
 HERMES_AGENT_HELP_GUIDANCE = ""
 # Variant for sessions without the skills toolset (e.g. Blank Slate): naming skill_view() there would dangle.
 HERMES_AGENT_HELP_GUIDANCE_NO_SKILLS = ""
+# Panel A1-F7: the upstream (non-product) help guidance, kept verbatim from
+# v1.1.1. Product sessions use the empty constants above; non-product sessions
+# resolve these texts in build_system_prompt_parts so the non-product branch
+# is not dead code.
+UPSTREAM_HELP_GUIDANCE = (
+    "For help with Hermes Agent itself — configuring, setting up, using, extending, or troubleshooting it — "
+    "or to understand your own features, tools, or capabilities, the documentation at "
+    "https://hermes-agent.nousresearch.com/docs is your "
+    "authoritative reference and always holds the latest, most up-to-date information. The `hermes-agent` "
+    "skill has the actual commands and proven workflows — load it with skill_view(name='hermes-agent') "
+    "before configuring, modifying, or troubleshooting Hermes so you don't guess or invent workarounds."
+)
+UPSTREAM_HELP_GUIDANCE_NO_SKILLS = (
+    "For help with Hermes Agent itself — configuring, setting up, using, extending, or troubleshooting it — "
+    "or to understand your own features, tools, or capabilities, the documentation at "
+    "https://hermes-agent.nousresearch.com/docs is the "
+    "authoritative reference and always holds the latest, most up-to-date information. Point the user there "
+    "(or read it yourself if you have a way to fetch web content)."
+)
 
 
 # Keep the every-session memory scope even when task knowledge cannot be saved as a skill.

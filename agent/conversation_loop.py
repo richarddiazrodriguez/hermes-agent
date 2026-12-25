@@ -835,6 +835,26 @@ def _restore_or_build_system_prompt(agent, system_message, conversation_history)
                 agent.session_id, exc,
             )
 
+    if stored_prompt:
+        # RHODIZ product mode (panel A2-F2): a prompt persisted before the
+        # identity port must not be served forever unchecked. Run it through
+        # the clean-context gate; on a leak, invalidate it and rebuild fresh.
+        try:
+            from agent.product_identity import (
+                assert_rhodiz_model_context_clean, is_rhodiz_product_mode,
+            )
+            if is_rhodiz_product_mode():
+                assert_rhodiz_model_context_clean(stored_prompt)
+        except RuntimeError:
+            logger.warning(
+                "Stored system prompt for session %s fails the RHODIZ clean-context "
+                "gate; invalidating it and rebuilding.", agent.session_id,
+            )
+            stored_prompt = None
+            stored_state = "stale_runtime"
+        except Exception:
+            logger.debug("stored-prompt clean gate unavailable", exc_info=True)
+
     if (stored_prompt and _stored_prompt_matches_runtime(agent, stored_prompt)
             and _bot_prompt_belongs_here(agent, stored_prompt)):
         # NULL/empty rows never reach this probe: they already rebuild below.

@@ -23,6 +23,7 @@ from agent.prompt_cache_scope import conversation_id
 from agent.prompt_builder import (
     DEFAULT_AGENT_IDENTITY, EXECUTION_GUIDANCE_MODELS, GOOGLE_MODEL_OPERATIONAL_GUIDANCE,
     HERMES_AGENT_HELP_GUIDANCE, HERMES_AGENT_HELP_GUIDANCE_NO_SKILLS, KANBAN_GUIDANCE, CRON_PROACTIVE_GUIDANCE, CRON_PROACTIVE_GUIDANCE_GRANTED,
+    UPSTREAM_HELP_GUIDANCE, UPSTREAM_HELP_GUIDANCE_NO_SKILLS,
     PARALLEL_TOOL_CALL_GUIDANCE, PLATFORM_HINTS, SESSION_SEARCH_GUIDANCE,
     SKILLS_GUIDANCE, STEER_CHANNEL_NOTE, TASK_COMPLETION_GUIDANCE, TELEGRAM_RICH_MESSAGES_HINT,
     TOOL_USE_ENFORCEMENT_GUIDANCE, TOOL_USE_ENFORCEMENT_MODELS, drain_truncation_warnings,
@@ -907,7 +908,7 @@ def build_system_prompt_parts(agent: Any, system_message: Optional[str] = None) 
     # hermes-agent skill installed, so the variant is chosen after the skills
     # index is built; this slot holds its position.
     _help_guidance_slot = len(stable_parts)
-    stable_parts.append(HERMES_AGENT_HELP_GUIDANCE_NO_SKILLS)
+    stable_parts.append(HERMES_AGENT_HELP_GUIDANCE_NO_SKILLS or ("" if _rhodiz_mode else UPSTREAM_HELP_GUIDANCE_NO_SKILLS))
     stable_parts.extend(_guidance_parts(agent))
     skills_prompt = _skills_prompt(agent)
     if _rhodiz_mode and skills_prompt:
@@ -915,7 +916,7 @@ def build_system_prompt_parts(agent: Any, system_message: Optional[str] = None) 
     # Skill-pointer variant requires BOTH skill_view AND the hermes-agent skill
     # in the rendered index (pure string check — inherits the index's stability).
     if (not _rhodiz_mode) and "skill_view" in (agent.valid_tool_names or set()) and "- hermes-agent:" in skills_prompt:
-        stable_parts[_help_guidance_slot] = HERMES_AGENT_HELP_GUIDANCE
+        stable_parts[_help_guidance_slot] = HERMES_AGENT_HELP_GUIDANCE or UPSTREAM_HELP_GUIDANCE
     stable_parts.extend(_alibaba_identity_part(agent))
     # Pinned skills are per-agent constants (resolved once), so they live in the stable prefix.
     stable_parts.extend(_auto_load_parts(agent))
@@ -1069,7 +1070,9 @@ def reconstruct_static_prefix(agent: Any, system_message: Optional[str] = None, 
             agent._static_rebuild_failed_for = None
             return
     except Exception:
-        logger.debug("static system-prefix reconstruction failed on %s", log_label, exc_info=True)
+        # Panel A2-F2: a failed rebuild must not silently keep serving the old
+        # bytes; surface it at WARNING so the stale prefix is visible.
+        logger.warning("static system-prefix reconstruction failed on %s", log_label, exc_info=True)
     agent._cached_system_prompt_static = None
     agent._static_rebuild_failed_for = stored
 

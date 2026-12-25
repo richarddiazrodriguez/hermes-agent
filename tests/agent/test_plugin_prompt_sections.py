@@ -172,6 +172,10 @@ def test_fresh_process_resume_restores_identical_full_prompt_without_callback(tm
     for phase in ("first", "resume"):
         env = os.environ.copy()
         env.update(
+            # A2-F2 (panel Grupo A v2): plugin-section restore mechanics, with an
+            # upstream-identity prompt; the RHODIZ restored-prompt gate is
+            # covered by tests/agent/test_rhodiz_grupo_a_v2.py.
+            RHODIZ_PRODUCT_MODE="0",
             HERMES_HOME=str(tmp_path / "hermes-home"),
             TEST_DB=str(db_path),
             TEST_CALLS=str(calls_path),

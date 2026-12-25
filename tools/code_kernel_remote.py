@@ -236,7 +236,7 @@ def _spawn_remote_kernel(env, env_type: str, owner: str, task_env_id: str,
                          sandbox_tools: frozenset, *, idle_exit: int) -> Optional[RemoteKernel]:
     """Start a detached kernel runner on the remote. None on failure (dir removed)."""
     from tools.code_execution_tool import (
-        MAX_STDOUT_BYTES, _env_temp_dir,
+        MAX_STDOUT_BYTES, _RHODIZ_TOOLS_ALIAS_SOURCE, _env_temp_dir,
         _ship_env_file_and_launch, generate_hermes_tools_module,
     )
     kernel_dir = f"{_env_temp_dir(env)}/hermes_rkernel_{uuid.uuid4().hex[:12]}"
@@ -255,7 +255,7 @@ def _spawn_remote_kernel(env, env_type: str, owner: str, task_env_id: str,
             cell_source=RUNNER_CELL_SOURCE, capture_limit=MAX_STDOUT_BYTES, idle_exit=idle_exit), check=True)
         _remote_write(env, f"{kernel_dir}/hermes_tools.py",
                       generate_hermes_tools_module(list(sandbox_tools), transport="file"), check=True)
-        _remote_write(env, f"{kernel_dir}/rhodiz_tools.py", "from hermes_tools import *\n", check=True)
+        _remote_write(env, f"{kernel_dir}/rhodiz_tools.py", _RHODIZ_TOOLS_ALIAS_SOURCE, check=True)
         # kernel.env is removed after sourcing: the runner's env keeps the
         # values, so the token file need not sit at rest for the kernel's
         # lifetime. runner.log is pre-created 600 so the launch redirect never

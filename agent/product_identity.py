@@ -1,9 +1,12 @@
 from __future__ import annotations
 
+import logging
 import os
 import re
 from pathlib import Path
 from typing import Any
+
+logger = logging.getLogger(__name__)
 
 _TRUE = {"1", "true", "yes", "on"}
 _FALSE = {"0", "false", "no", "off"}
@@ -12,6 +15,21 @@ _INTERNAL_SKILL_TOKENS = (
     "inspecting-hermes",
     "nous research",
 )
+
+
+def _default_home() -> Path:
+    """Resolve the ambient home through the canonical contextual resolver.
+
+    ``hermes_constants.get_hermes_home()`` honours the per-profile ContextVar
+    override; falling back to HERMES_HOME / ~/.hermes here would resolve the
+    mode for the wrong profile in a multiplexed gateway (panel A1-F4/A2-F6).
+    """
+    try:
+        from hermes_constants import get_hermes_home
+
+        return Path(get_hermes_home())
+    except Exception:
+        return Path(os.environ.get("HERMES_HOME") or (Path.home() / ".hermes"))
 
 
 def is_rhodiz_product_mode(home: str | Path | None = None) -> bool:
@@ -27,9 +45,12 @@ def is_rhodiz_product_mode(home: str | Path | None = None) -> bool:
             return True
         if value in _FALSE:
             return False
-    root = Path(home).expanduser() if home is not None else Path(
-        os.environ.get("HERMES_HOME") or (Path.home() / ".hermes")
-    )
+        logger.warning(
+            "RHODIZ_PRODUCT_MODE=%r is not a recognized value (expected one of %s / %s); "
+            "falling back to marker/SOUL detection",
+            raw, sorted(_TRUE), sorted(_FALSE),
+        )
+    root = Path(home).expanduser() if home is not None else _default_home()
     if (root / ".rhodiz-product").is_file():
         return True
     try:
@@ -45,6 +66,14 @@ def is_internal_maintenance_skill(name: str, *, home: str | Path | None = None) 
     These skills remain installed on disk for operators and repository maintenance, but
     product-facing agents must not load them as authority about RHODIZ identity, voice,
     memory, or capabilities.
+
+    Scope bound (panel A2-F3/A2-F9): this is a model-context boundary for the
+    skills surface (index, ``skills_list``, ``skill_view`` and the skills-index
+    delta note) in new product sessions. It is NOT a capability boundary:
+    generic file/code tools (``read_file``, ``terminal``, ``execute_code``) can
+    still read files on disk, including skill files, exactly as they can read
+    any other operator file. Closing that would be a generic file-access
+    control, outside the identity scope of this module.
     """
     if not is_rhodiz_product_mode(home):
         return False
@@ -76,14 +105,26 @@ def sanitize_model_visible_text(text: str, *, home: str | Path | None = None) ->
     out = text
     # The executable-code facade has a product-facing alias; keep imports usable.
     out = re.sub(r"\bhermes_tools\b", "rhodiz_tools", out, flags=re.IGNORECASE)
-    # Internal homes are implementation paths, not product concepts.
+    # Internal homes are implementation paths, not product concepts. Both
+    # POSIX and Windows spellings: a Windows ``.hermes`` path component must be
+    # replaced whole, never rewritten to ``.RHODIZ IA`` (panel A1-F5).
     out = re.sub(r"~?/[^\s`'\"]*\.hermes(?=/|\b)", "the RHODIZ runtime data directory", out, flags=re.IGNORECASE)
     out = re.sub(r"~?/\.hermes(?=/|\b)", "the RHODIZ runtime data directory", out, flags=re.IGNORECASE)
+    out = re.sub(r"[A-Za-z]:\\[^\s`'\"]*?\.hermes(?=\\|/|\b)", "the RHODIZ runtime data directory", out, flags=re.IGNORECASE)
+    out = re.sub(r"\\\.hermes(?=\\|/|\b)", r"\\the RHODIZ runtime data directory", out, flags=re.IGNORECASE)
     # URLs/brands are maintenance provenance. RHODIZ should not build a self-concept from them.
     out = re.sub(r"https?://[^\s)\]>]*hermes[^\s)\]>]*", "RHODIZ internal documentation", out, flags=re.IGNORECASE)
-    out = re.sub(r"\bNous Research\b", "upstream developers", out, flags=re.IGNORECASE)
+    # Bare domains (no scheme) are provenance too, and must not survive as
+    # ``internal-runtime.nousresearch.com`` (panel A1-F2).
+    out = re.sub(r"[^\s)\]>]*nousresearch\.com[^\s)\]>]*", "RHODIZ internal documentation", out, flags=re.IGNORECASE)
+    out = re.sub(r"\bNous\s+Research\b", "upstream developers", out, flags=re.IGNORECASE)
+    out = re.sub(r"\bNous\b", "upstream developers", out, flags=re.IGNORECASE)
     out = re.sub(r"\bhermes-agent(?:-[A-Za-z0-9_.-]+)?\b", "internal-runtime", out, flags=re.IGNORECASE)
-    out = re.sub(r"\bHermes Agent\b", "RHODIZ IA", out, flags=re.IGNORECASE)
+    out = re.sub(r"\bHermes\s+Agent\b", "RHODIZ IA", out, flags=re.IGNORECASE)
+    # Glued forms (panel A2-F4): ``hermesagent``, ``hermes2``, ``hermes/agent``.
+    out = re.sub(r"\bhermesagent\b", "internal-runtime", out, flags=re.IGNORECASE)
+    out = re.sub(r"\bhermes(?=\d+\b)", "internal-runtime", out, flags=re.IGNORECASE)
+    out = re.sub(r"\bhermes/agent\b", "internal-runtime/agent", out, flags=re.IGNORECASE)
     out = re.sub(r"\bHermes\b", "RHODIZ IA", out, flags=re.IGNORECASE)
     return out
 
@@ -110,21 +151,46 @@ def sanitize_tool_definitions(tools: list[dict], *, home: str | Path | None = No
     return [_sanitize_schema_node(tool, home=home) for tool in tools]
 
 
+# Provenance patterns checked with word boundaries, so innocent words and
+# filenames that merely contain the brand as a substring (``hermesville``,
+# ``hermes_notes.txt``) do not trip the gate (panel A1-F3/A2-F5), while real
+# provenance in every spelling the sanitizer knows does (A1-F2/A2-F4).
+_PROVENANCE_PATTERNS = (
+    (re.compile(r"nous\s+research", re.IGNORECASE), "nous research"),
+    (re.compile(r"nousresearch\.com", re.IGNORECASE), "nousresearch.com"),
+    (re.compile(r"\bnous\b", re.IGNORECASE), "nous"),
+    (re.compile(r"\bhermesagent\b", re.IGNORECASE), "hermesagent"),
+    (re.compile(r"\bhermes\d+\b", re.IGNORECASE), "hermes<digit>"),
+    (re.compile(r"\bhermes\b", re.IGNORECASE), "hermes"),
+)
+
+_ABSOLUTE_PATH_TOKEN = re.compile(r"^(?:[a-z]:[\\/]|/|~/|~\\|\\\\)", re.IGNORECASE)
+
+
+def _prose_outside_absolute_paths(text: str) -> str:
+    """Drop absolute-path tokens (POSIX or Windows): filesystem paths are
+    operator data, not provenance — a directory whose name merely contains
+    "hermes" (scratch dirs, ``C:\\data\\hermes\\x.txt``) must not trip the gate.
+    Relative references such as ``hermes/agent`` stay in the prose and are
+    checked, because they read as provenance, not as a location on disk."""
+    kept = []
+    for token in str(text).split():
+        if _ABSOLUTE_PATH_TOKEN.match(token):
+            continue
+        kept.append(token)
+    return " ".join(kept)
+
+
 def assert_rhodiz_model_context_clean(text: str, *, home: str | Path | None = None) -> None:
     if not is_rhodiz_product_mode(home):
         return
-    lower = str(text).lower()
-    leaks = []
-    if "nous research" in lower:
-        leaks.append("nous research")
-    # Filesystem paths are operator data, not provenance: v1.1.1 prints raw
-    # paths (e.g. the scratch directory) into the prompt, and a home or sandbox
-    # directory whose name merely contains "hermes" must not trip the gate.
-    # Branding terms are therefore checked outside path-like tokens.
-    prose = " ".join(token for token in lower.split() if "/" not in token)
-    if "hermes" in prose:
-        leaks.append("hermes")
+    prose = _prose_outside_absolute_paths(text)
+    leaks = [label for pattern, label in _PROVENANCE_PATTERNS if pattern.search(prose)]
     if leaks:
+        logger.warning(
+            "RHODIZ model-visible context blocked by clean-context gate: %s",
+            ", ".join(leaks),
+        )
         raise RuntimeError(
             "RHODIZ model-visible context leaked implementation provenance: "
             + ", ".join(leaks)

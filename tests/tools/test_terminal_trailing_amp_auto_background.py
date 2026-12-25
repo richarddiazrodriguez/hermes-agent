@@ -77,6 +77,10 @@ def test_converted_command_never_gets_relaunch_hint_even_with_another_hint(tmp_p
     from tools.terminal_tool_background import _HOMEBREW_CI_POLLER_HINT, _SILENT_BACKGROUND_HINT
 
     monkeypatch.setenv("HERMES_HOME", str(tmp_path / "hh"))
+    # A2-F3 (panel Grupo A v2): this test asserts the upstream hint verbatim;
+    # in RHODIZ product mode the hint is sanitized before reaching the model
+    # (covered by tests/agent/test_rhodiz_grupo_a_v2.py).
+    monkeypatch.setenv("RHODIZ_PRODUCT_MODE", "0")
     with patch("tools.terminal_tool._get_env_config", return_value=_env_config(tmp_path)), \
          patch("tools.terminal_tool._start_cleanup_thread"), \
          patch("tools.terminal_tool._check_all_guards", return_value={"approved": True}):

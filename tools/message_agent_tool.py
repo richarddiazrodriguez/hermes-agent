@@ -126,7 +126,14 @@ def ensure_message_agent_tool(agent: Any) -> bool:
         if not present:
             if agent.tools is None:
                 agent.tools = []
-            agent.tools.append(message_agent_tool_schema())
+            _schema = message_agent_tool_schema()
+            try:  # Panel A2-F7: per-turn injected schemas are model-visible too.
+                from agent.product_identity import sanitize_tool_definitions
+
+                _schema = sanitize_tool_definitions([_schema])[0]
+            except Exception:
+                pass
+            agent.tools.append(_schema)
         # Success means BOTH halves hold: a tool-surface rebuild (compaction, MCP refresh)
         # can keep the schema while valid_tool_names is republished without it, and an
         # advertised-but-nondispatchable tool sends the model hunting for shellouts (#96105).

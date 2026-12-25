@@ -110,9 +110,11 @@ def stage_skills_index_note(agent: Any, prompt: Any, conversation_history: Any) 
     back from the transcript; those modes skip it, like the surface-switch note."""
     if getattr(agent, "provider", None) == "moa" or getattr(agent, "api_mode", None) == "codex_app_server":
         return False
-    from agent.prompt_builder import HERMES_AGENT_HELP_GUIDANCE_NO_SKILLS  # health: allow PLC0415 -- gateway.session imports this module, and prompt_builder at module top pulls the approval package into that import
+    from agent.prompt_builder import HERMES_AGENT_HELP_GUIDANCE_NO_SKILLS, UPSTREAM_HELP_GUIDANCE_NO_SKILLS  # health: allow PLC0415 -- gateway.session imports this module, and prompt_builder at module top pulls the approval package into that import
     stored = index_entries(prompt)
-    if not stored and not (isinstance(prompt, str) and HERMES_AGENT_HELP_GUIDANCE_NO_SKILLS in prompt):
+    # The product constant is "" (vacuously "in" any prompt); the meaningful
+    # baseline marker is the upstream no-skills guidance text (panel A1-F7).
+    if not stored and not (isinstance(prompt, str) and UPSTREAM_HELP_GUIDANCE_NO_SKILLS in prompt):
         return False
     try:
         from agent.system_prompt import _skills_prompt
@@ -120,6 +122,24 @@ def stage_skills_index_note(agent: Any, prompt: Any, conversation_history: Any) 
     except Exception:
         logger.debug("skills index delta: current index unavailable", exc_info=True)
         return False
+    # RHODIZ product mode (panel A2-F1): the prompt's index was built filtered,
+    # so the delta comparison must use the same filter — otherwise the note
+    # announces internal maintenance skills the prompt deliberately hid.
+    try:
+        from agent.product_identity import is_internal_maintenance_skill, is_rhodiz_product_mode
+        _home = None
+        try:
+            from agent.system_prompt import _agent_home
+            _home = _agent_home(agent)
+        except Exception:
+            _home = None
+        if is_rhodiz_product_mode(_home):
+            current = {
+                name: row for name, row in current.items()
+                if not is_internal_maintenance_skill(name, home=_home)
+            }
+    except Exception:
+        logger.debug("skills index delta: product filter unavailable", exc_info=True)
     told = getattr(agent, "_skills_index_told", None)
     key = hash(prompt)
     told_added, told_removed = told[1] if isinstance(told, tuple) and told[0] == key else _announced(conversation_history)

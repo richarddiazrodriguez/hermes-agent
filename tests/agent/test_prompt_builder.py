@@ -462,7 +462,9 @@ class TestBuildContextFilesPrompt:
         with patch("pathlib.Path.home", return_value=fake_home):
             result = build_context_files_prompt(cwd=str(tmp_path))
         assert "Project Context" in result
-        assert "Hermes Agent" in result
+        # A1-F1 (panel Grupo A v2): the seeded global SOUL is the RHODIZ soul,
+        # which no longer names the internal framework at all.
+        assert "RHODIZ IA" in result
 
 
     # --- AGENTS.md directory chain (port of grok-cli instructions.ts) ---
