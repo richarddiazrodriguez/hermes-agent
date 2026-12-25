@@ -36,10 +36,16 @@ from tools.results import get_spillover_dir
 from tools.toolsets import _select_tool_names
 from hermes_constants import get_default_hermes_root, get_hermes_home
 from utils import is_truthy_value
+from agent.product_identity import (
+    assert_rhodiz_model_context_clean,
+    filter_internal_skill_prompt,
+    is_rhodiz_product_mode,
+    sanitize_model_visible_text,
+)
 
 logger = logging.getLogger(__name__)
 _PLUGIN_SECTION_FRAME_RE = re.compile(
-    r"^## Plugin Context: (?P<id>[a-z0-9][a-z0-9._-]{0,127})\n<!-- hermes-plugin-section-chars:(?P<chars>[0-9]{1,9}) -->\n\n",
+    r"^## Plugin Context: (?P<id>[a-z0-9][a-z0-9._-]{0,127})\n<!-- (?:agent|hermes|rhodiz)-plugin-section-chars:(?P<chars>[0-9]{1,9}) -->\n\n",
     re.MULTILINE,
 )
 _GATE_WORDS = {**dict.fromkeys(("true", "always", "yes", "on"), True), **dict.fromkeys(("false", "never", "no", "off"), False)}
@@ -150,16 +156,33 @@ def _frozen_plugin_prompt_sections(agent: Any, context_length: Optional[int] = N
 def _restore_plugin_prompt_sections(prompt: str) -> tuple:
     """Recover frozen section bytes from the persisted full prompt.  Only the
     exact canonical container emitted by core is accepted — user/project text
-    may resemble a frame."""
+    may resemble a frame.  Containers framed by older builds (the legacy
+    hermes-* and rhodiz-* marker pairs) are accepted and normalized before the
+    canonical comparison, so prompts persisted before the brand-neutral rename
+    still restore."""
     from hermes_cli.plugins import (
-        PLUGIN_SECTIONS_END, PLUGIN_SECTIONS_START, RenderedPluginSystemPromptSection,
+        LEGACY_PLUGIN_SECTIONS_END, LEGACY_PLUGIN_SECTIONS_START,
+        PLUGIN_SECTIONS_END, PLUGIN_SECTIONS_START,
+        RHODIZ_LEGACY_PLUGIN_SECTIONS_END, RHODIZ_LEGACY_PLUGIN_SECTIONS_START,
+        RenderedPluginSystemPromptSection,
         format_system_prompt_sections,
     )
-    start = prompt.rfind(PLUGIN_SECTIONS_START)
-    end = prompt.find(PLUGIN_SECTIONS_END, start + len(PLUGIN_SECTIONS_START)) if start >= 0 else -1
+    candidates = [
+        (prompt.rfind(PLUGIN_SECTIONS_START), PLUGIN_SECTIONS_START, PLUGIN_SECTIONS_END, ()),
+        (prompt.rfind(LEGACY_PLUGIN_SECTIONS_START), LEGACY_PLUGIN_SECTIONS_START,
+         LEGACY_PLUGIN_SECTIONS_END,
+         (("hermes-plugin-section-chars", "agent-plugin-section-chars"),)),
+        (prompt.rfind(RHODIZ_LEGACY_PLUGIN_SECTIONS_START), RHODIZ_LEGACY_PLUGIN_SECTIONS_START,
+         RHODIZ_LEGACY_PLUGIN_SECTIONS_END,
+         (("rhodiz-plugin-section-chars", "agent-plugin-section-chars"),)),
+    ]
+    start, start_marker, end_marker, legacy_replacements = max(candidates, key=lambda item: item[0])
+    if start < 0:
+        return ()
+    end = prompt.find(end_marker, start + len(start_marker))
     if end < 0:
         return ()
-    after_end = end + len(PLUGIN_SECTIONS_END)
+    after_end = end + len(end_marker)
     if not prompt[after_end:].startswith("\n\nConversation started:"):
         return ()
     framed = prompt[start:after_end]
@@ -171,7 +194,13 @@ def _restore_plugin_prompt_sections(prompt: str) -> tuple:
             continue
         restored.append(RenderedPluginSystemPromptSection(id=match.group("id"), content=content,
                                                           position="after_memory", plugin="persisted-prompt"))
-    return tuple(restored) if format_system_prompt_sections(restored) == framed else ()
+    framed_for_compare = framed
+    if start_marker != PLUGIN_SECTIONS_START:
+        framed_for_compare = framed.replace(start_marker, PLUGIN_SECTIONS_START, 1).replace(
+            end_marker, PLUGIN_SECTIONS_END, 1)
+        for old_marker, new_marker in legacy_replacements:
+            framed_for_compare = framed_for_compare.replace(old_marker, new_marker)
+    return tuple(restored) if format_system_prompt_sections(restored) == framed_for_compare else ()
 
 
 def restore_plugin_prompt_sections(agent: Any, prompt: str) -> None:
@@ -475,6 +504,12 @@ def _active_profile_line(agent: Any) -> str:
         # ROOT (get_hermes_home() on a bound profile session is the PROFILE dir).
         # Without one, keep the ambient (patchable) resolution byte-identical.
         _root_str = str(get_default_hermes_root() if _agent_home_path is not None else get_hermes_home())
+        if is_rhodiz_product_mode(_agent_home_path):
+            return (
+                "Active RHODIZ profile: default. Other profiles are isolated execution contexts. "
+                "Do not modify another profile's skills, plugins, schedules, or memories unless "
+                "the user explicitly directs you to."
+            )
         return (
             "Active Hermes profile: default. Other profiles (if any) live "
             "under " + _root_str + "/profiles/<name>/. Each profile has its own "
@@ -492,6 +527,12 @@ def _active_profile_line(agent: Any) -> str:
     # default profile's data sits at the ROOT (get_default_hermes_root()), which in ambient profile mode is
     # NOT get_hermes_home().
     default_root = get_default_hermes_root()
+    if is_rhodiz_product_mode(_agent_home_path):
+        return (
+            f"Active RHODIZ profile: {active_profile}. This is an isolated execution context. "
+            "Do not modify another profile's skills, plugins, schedules, or memories unless "
+            "the user explicitly directs you to."
+        )
     return (
         f"Active Hermes profile: {active_profile}. This session reads "
         f"and writes {profile_home}/. The default "
@@ -855,6 +896,8 @@ def build_system_prompt_parts(agent: Any, system_message: Optional[str] = None) 
     timestamp line, runtime environment hints).  Worktree-dependent blocks follow project context so a
     shared context file can remain in the longest common prefix across worktrees.
     Never re-rendered mid-session."""
+    _product_home = _agent_home(agent)
+    _rhodiz_mode = is_rhodiz_product_mode(_product_home)
     # Model context window scales the context-file caps; stable per conversation.
     _cc_len = getattr(getattr(agent, "context_compressor", None), "context_length", None)
     _ctx_len = _cc_len if isinstance(_cc_len, int) and _cc_len > 0 else None
@@ -867,9 +910,11 @@ def build_system_prompt_parts(agent: Any, system_message: Optional[str] = None) 
     stable_parts.append(HERMES_AGENT_HELP_GUIDANCE_NO_SKILLS)
     stable_parts.extend(_guidance_parts(agent))
     skills_prompt = _skills_prompt(agent)
+    if _rhodiz_mode and skills_prompt:
+        skills_prompt = filter_internal_skill_prompt(skills_prompt, home=_product_home)
     # Skill-pointer variant requires BOTH skill_view AND the hermes-agent skill
     # in the rendered index (pure string check — inherits the index's stability).
-    if "skill_view" in (agent.valid_tool_names or set()) and "- hermes-agent:" in skills_prompt:
+    if (not _rhodiz_mode) and "skill_view" in (agent.valid_tool_names or set()) and "- hermes-agent:" in skills_prompt:
         stable_parts[_help_guidance_slot] = HERMES_AGENT_HELP_GUIDANCE
     stable_parts.extend(_alibaba_identity_part(agent))
     # Pinned skills are per-agent constants (resolved once), so they live in the stable prefix.
@@ -910,7 +955,16 @@ def build_system_prompt_parts(agent: Any, system_message: Optional[str] = None) 
         # Embedder hints are prose too; reserve the delimiter for the renderer.
         environment_hints = environment_hints.replace(_pb.RUNTIME_ENVIRONMENT_HEADING, "> " + _pb.RUNTIME_ENVIRONMENT_HEADING)
         volatile_parts.append(f"{_pb.RUNTIME_ENVIRONMENT_HEADING}\n\n{environment_hints}\n\n{_pb.RUNTIME_ENVIRONMENT_END}")
-    return {"stable": _join_tier(stable_parts), "context": _join_tier(context_parts), "volatile": _join_tier(volatile_parts)}
+    parts = {"stable": _join_tier(stable_parts), "context": _join_tier(context_parts), "volatile": _join_tier(volatile_parts)}
+    if _rhodiz_mode:
+        parts = {
+            key: sanitize_model_visible_text(value, home=_product_home)
+            for key, value in parts.items()
+        }
+        assert_rhodiz_model_context_clean(
+            "\n\n".join(parts.values()), home=_product_home
+        )
+    return parts
 
 
 def build_system_prompt(agent: Any, system_message: Optional[str] = None) -> str:

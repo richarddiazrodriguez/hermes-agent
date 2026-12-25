@@ -109,8 +109,12 @@ def get_tool_definitions(enabled_toolsets: Optional[list[str]] = None, disabled_
     the tool_search bridge should use it (it reads the real, uncollapsed catalog).
     """
     def compute():
-        return _compute_tool_definitions(enabled_toolsets, disabled_toolsets, quiet_mode,
-                                         skip_tool_search_assembly=skip_tool_search_assembly)
+        from agent.product_identity import is_rhodiz_product_mode, sanitize_tool_definitions
+        result = _compute_tool_definitions(enabled_toolsets, disabled_toolsets, quiet_mode,
+                                           skip_tool_search_assembly=skip_tool_search_assembly)
+        if is_rhodiz_product_mode():
+            result = sanitize_tool_definitions(result)
+        return result
     if not quiet_mode:
         return compute()
     cache_key = _tool_defs_cache_key(enabled_toolsets, disabled_toolsets, skip_tool_search_assembly)
@@ -155,6 +159,7 @@ def _tool_defs_cache_key(
     schemas), kanban context, profile scope. check_fn verdicts expire the entry
     itself (see get_tool_definitions).
     """
+    from agent.product_identity import is_rhodiz_product_mode
     profile_scope = check_fn_cache_scope()
     if profile_scope == CHECK_FN_CACHE_BYPASS:
         return None
@@ -170,7 +175,7 @@ def _tool_defs_cache_key(
         frozenset(disabled_toolsets) if disabled_toolsets else None, registry._generation, cfg_fp,
         bool(os.environ.get("HERMES_KANBAN_TASK")), bool(skip_tool_search_assembly),
         _is_delegated_child_context(), _is_dispatcher_owned_worker(), profile_scope, check_fn_cache_epoch(),
-        hosted_scope() is not None,
+        hosted_scope() is not None, is_rhodiz_product_mode(),
     )
 
 

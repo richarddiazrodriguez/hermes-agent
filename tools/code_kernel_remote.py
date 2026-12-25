@@ -255,6 +255,7 @@ def _spawn_remote_kernel(env, env_type: str, owner: str, task_env_id: str,
             cell_source=RUNNER_CELL_SOURCE, capture_limit=MAX_STDOUT_BYTES, idle_exit=idle_exit), check=True)
         _remote_write(env, f"{kernel_dir}/hermes_tools.py",
                       generate_hermes_tools_module(list(sandbox_tools), transport="file"), check=True)
+        _remote_write(env, f"{kernel_dir}/rhodiz_tools.py", "from hermes_tools import *\n", check=True)
         # kernel.env is removed after sourcing: the runner's env keeps the
         # values, so the token file need not sit at rest for the kernel's
         # lifetime. runner.log is pre-created 600 so the launch redirect never

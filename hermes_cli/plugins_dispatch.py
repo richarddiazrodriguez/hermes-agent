@@ -133,8 +133,15 @@ _MIN_SYSTEM_PROMPT_SECTIONS_CHARS = 8_000
 _SECTION_STUB_CHARS = 500  # about one stub: a shorter section would only grow by being replaced
 _SYSTEM_PROMPT_SECTION_ID_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,127}$")
 _SYSTEM_PROMPT_SECTION_HEADING_PREFIX = "## Plugin Context: "
-PLUGIN_SECTIONS_START = "<!-- hermes-plugin-sections:start -->"
-PLUGIN_SECTIONS_END = "<!-- hermes-plugin-sections:end -->"
+PLUGIN_SECTIONS_START = "<!-- agent-plugin-sections:start -->"
+PLUGIN_SECTIONS_END = "<!-- agent-plugin-sections:end -->"
+# Framing emitted before the brand-neutral rename: upstream builds framed sections with
+# the hermes-* pair, and the first RHODIZ rename used the rhodiz-* pair. Prompts persisted
+# with any legacy pair must still restore; only the agent-* pair is emitted now.
+LEGACY_PLUGIN_SECTIONS_START = "<!-- hermes-plugin-sections:start -->"
+LEGACY_PLUGIN_SECTIONS_END = "<!-- hermes-plugin-sections:end -->"
+RHODIZ_LEGACY_PLUGIN_SECTIONS_START = "<!-- rhodiz-plugin-sections:start -->"
+RHODIZ_LEGACY_PLUGIN_SECTIONS_END = "<!-- rhodiz-plugin-sections:end -->"
 
 
 def is_valid_system_prompt_section_id(value: Any) -> bool:
@@ -146,7 +153,7 @@ def format_system_prompt_section(section_id: str, content: str) -> str:
     """Render an auditable, length-framed block recoverable from the full prompt."""
     return (
         f"{_SYSTEM_PROMPT_SECTION_HEADING_PREFIX}{section_id}\n"
-        f"<!-- hermes-plugin-section-chars:{len(content)} -->\n\n{content}")
+        f"<!-- agent-plugin-section-chars:{len(content)} -->\n\n{content}")
 
 
 def format_system_prompt_sections(sections: list) -> str:

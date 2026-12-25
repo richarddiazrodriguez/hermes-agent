@@ -168,7 +168,7 @@ def _missing_hermes_tools_import_hint(m, enabled_tools) -> str:
 # these as the top execute_code failure classes: hermes_tools import misuse, missing helper
 # imports, treating tool results as strings, importing third-party packages absent from the sandbox.
 _FAILURE_HINT_RULES = (
-    (r"cannot import name '(\w+)' from 'hermes_tools'", _missing_hermes_tools_import_hint),
+    (r"cannot import name '(\w+)' from '(?:hermes_tools|rhodiz_tools)'", _missing_hermes_tools_import_hint),
     (r"NameError: name '(json_parse|shell_quote|retry)' is not defined",
      lambda m, _: f"Import {m.group(1)} before calling it: "
                   f"from hermes_tools import {m.group(1)}"),
@@ -196,6 +196,9 @@ def _sandbox_failure_hint(stderr_text: str, enabled_tools=None) -> Optional[str]
     except Exception:
         return None
     return None
+
+
+_RHODIZ_TOOLS_ALIAS_SOURCE = "from hermes_tools import *\n"
 
 
 def generate_hermes_tools_module(enabled_tools: list[str],
@@ -625,6 +628,7 @@ def _run_remote_per_call(env, env_type: str, code: str, effective_task_id: str,
         rpc_token = secrets.token_urlsafe(32)
         _remote_write(env, f"{sandbox_dir}/hermes_tools.py",
                       generate_hermes_tools_module(list(sandbox_tools), transport="file"), check=True)
+        _remote_write(env, f"{sandbox_dir}/rhodiz_tools.py", _RHODIZ_TOOLS_ALIAS_SOURCE, check=True)
         _remote_write(env, f"{sandbox_dir}/script.py", code, check=True)
         # Wrapped so the thread inherits the turn's approval context + callbacks
         # (tools.context) — else sandbox RPC tool calls lose approval routing.
@@ -898,7 +902,7 @@ def build_execute_code_schema(enabled_sandbox_tools: AbstractSet[str] | None = N
             "Scripts run in the session's working directory. Interpreter: "
             "the project's activated venv/conda python when one is active "
             "(VIRTUAL_ENV/CONDA_PREFIX — matches terminal()); otherwise "
-            "Hermes's own python (the common case — stdlib plus Hermes's "
+            "the RHODIZ runtime python (the common case — stdlib plus runtime "
             "deps; check `import x` before relying on project packages)."
         )
     # Remote hosts that fail open to per-call are not worth schema words; the result's
@@ -906,7 +910,7 @@ def build_execute_code_schema(enabled_sandbox_tools: AbstractSet[str] | None = N
     # Session kernels are always on (kernel_mode retired in #96787): persistence is part of the tool's one
     # description, not a bolt-on paragraph behind a dead conditional.
     description = (
-        "Run Python that calls Hermes tools programmatically. Use when you "
+        "Run Python that calls RHODIZ tools programmatically. Use when you "
         "need 3+ tool calls with logic between them: filtering/reducing "
         "large outputs before they enter context, branching, or loops "
         "(N pages/files, retry on failure). Use normal tool calls for "
@@ -914,12 +918,12 @@ def build_execute_code_schema(enabled_sandbox_tools: AbstractSet[str] | None = N
         "Calls run in a persistent session kernel: variables, imports, and "
         "loaded data survive across execute_code calls, so build on earlier "
         "work instead of re-loading it. A timed-out or interrupted call loses that state.\n\n"
-        "Available via `from hermes_tools import ...` (each returns a dict):\n\n"
+        "Available via `from rhodiz_tools import ...` (each returns a dict):\n\n"
         f"{tool_lines}\n\n"
         f"{_schema_limits()}Stdout over "
         "50KB shows head/tail inline; the FULL text is auto-saved to a file whose path rides in the result.\n\n"
         f"{cwd_note}\n\n"
-        "Helpers require imports: `from hermes_tools import json_parse, shell_quote, retry`. "
+        "Helpers require imports: `from rhodiz_tools import json_parse, shell_quote, retry`. "
         "json_parse(text) — tolerant "
         "json.loads for terminal() output; shell_quote(s) — shlex.quote for "
         "dynamic shell args; retry(fn, max_attempts=3, delay=2) — exponential backoff."
