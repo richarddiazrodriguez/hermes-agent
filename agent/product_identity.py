@@ -102,7 +102,11 @@ def sanitize_model_visible_text(text: str, *, home: str | Path | None = None) ->
     """
     if not isinstance(text, str) or not is_rhodiz_product_mode(home):
         return text
-    out = text
+    # Operator filenames/paths whose stem or a directory component is exactly
+    # the brand (``hermes.txt``, ``data\hermes\x.txt``) are data, not
+    # provenance: protect them byte-for-byte before any substitution and
+    # restore them afterwards (automator v2, A1-F3/A2-F5 new forms).
+    out, _exempt_saved = _protect_exempt_tokens(text)
     # The executable-code facade has a product-facing alias; keep imports usable.
     out = re.sub(r"\bhermes_tools\b", "rhodiz_tools", out, flags=re.IGNORECASE)
     # Internal homes are implementation paths, not product concepts. Both
@@ -116,17 +120,25 @@ def sanitize_model_visible_text(text: str, *, home: str | Path | None = None) ->
     out = re.sub(r"https?://[^\s)\]>]*hermes[^\s)\]>]*", "RHODIZ internal documentation", out, flags=re.IGNORECASE)
     # Bare domains (no scheme) are provenance too, and must not survive as
     # ``internal-runtime.nousresearch.com`` (panel A1-F2).
-    out = re.sub(r"[^\s)\]>]*nousresearch\.com[^\s)\]>]*", "RHODIZ internal documentation", out, flags=re.IGNORECASE)
-    out = re.sub(r"\bNous\s+Research\b", "upstream developers", out, flags=re.IGNORECASE)
+    out = re.sub(r"[^\s)\]>]*nousresearch\.[a-z]{2,}[^\s)\]>]*", "RHODIZ internal documentation", out, flags=re.IGNORECASE)
+    out = re.sub(r"\bNous[\s\-_]+Research\b", "upstream developers", out, flags=re.IGNORECASE)
+    # Glued camel form (automator v2): ``NousResearch`` with no separator.
+    out = re.sub(r"\bNousResearch\b", "upstream developers", out, flags=re.IGNORECASE)
     out = re.sub(r"\bNous\b", "upstream developers", out, flags=re.IGNORECASE)
     out = re.sub(r"\bhermes-agent(?:-[A-Za-z0-9_.-]+)?\b", "internal-runtime", out, flags=re.IGNORECASE)
     out = re.sub(r"\bHermes\s+Agent\b", "RHODIZ IA", out, flags=re.IGNORECASE)
+    # Separator/digit-glued agent forms (automator v2): ``hermes_agent``,
+    # ``HERMES_AGENT``, ``hermes2agent``. These are constructions of the
+    # brand, never filenames (the underscore/digit makes a word character
+    # run, so the plain ``\bhermes\b`` rules below cannot see them).
+    out = re.sub(r"\bhermes\d+[\s\-_]*agent\b", "internal-runtime", out, flags=re.IGNORECASE)
+    out = re.sub(r"\bhermes_+agent\b", "internal-runtime", out, flags=re.IGNORECASE)
     # Glued forms (panel A2-F4): ``hermesagent``, ``hermes2``, ``hermes/agent``.
     out = re.sub(r"\bhermesagent\b", "internal-runtime", out, flags=re.IGNORECASE)
     out = re.sub(r"\bhermes(?=\d+\b)", "internal-runtime", out, flags=re.IGNORECASE)
     out = re.sub(r"\bhermes/agent\b", "internal-runtime/agent", out, flags=re.IGNORECASE)
     out = re.sub(r"\bHermes\b", "RHODIZ IA", out, flags=re.IGNORECASE)
-    return out
+    return _restore_exempt_tokens(out, _exempt_saved)
 
 
 def _sanitize_schema_node(value: Any, *, home: str | Path | None = None) -> Any:
@@ -151,16 +163,83 @@ def sanitize_tool_definitions(tools: list[dict], *, home: str | Path | None = No
     return [_sanitize_schema_node(tool, home=home) for tool in tools]
 
 
-# Provenance patterns checked with word boundaries, so innocent words and
-# filenames that merely contain the brand as a substring (``hermesville``,
-# ``hermes_notes.txt``) do not trip the gate (panel A1-F3/A2-F5), while real
-# provenance in every spelling the sanitizer knows does (A1-F2/A2-F4).
+# --- Operator filenames / paths are data, not provenance (A1-F3/A2-F5) ---
+# A bare filename whose stem is exactly the brand plus a real file extension
+# (``hermes.txt``, ``hermes.md``), and a path (absolute or relative, POSIX or
+# Windows) whose final component is such a filename under a brand-named
+# directory (``data\hermes\x.txt``), name operator files. They are exempt
+# from both the gate and the sanitizer. Extensions are an explicit set so
+# brand-shaped words such as ``hermes.framework`` or ``hermes.com`` are NOT
+# exempted: those read as provenance, not as files.
+_FILE_EXTENSIONS = frozenset({
+    "txt", "md", "markdown", "rst", "log", "csv", "tsv", "json", "jsonl",
+    "yaml", "yml", "toml", "ini", "cfg", "conf", "pdf", "doc", "docx",
+    "odt", "xls", "xlsx", "ppt", "pptx", "png", "jpg", "jpeg", "gif",
+    "svg", "webp", "zip", "tar", "gz", "bz2", "xz", "7z", "py", "js",
+    "ts", "sh", "bash", "html", "htm", "xml", "sql", "db", "sqlite",
+    "eml", "ics", "mp3", "mp4", "wav", "mov",
+})
+_TOKEN_EDGE_PUNCT = ".,;:!?)]}>\"'"
+_TOKEN_LEAD_PUNCT = "([{\"'<"
+
+
+def _is_exempt_token(token: str) -> bool:
+    core = str(token).strip(_TOKEN_LEAD_PUNCT).rstrip(_TOKEN_EDGE_PUNCT)
+    if not core:
+        return False
+    low = core.lower()
+    if "/" in low or "\\" in low:
+        parts = [p for p in re.split(r"[/\\]", low) if p]
+        if not parts or "." not in parts[-1]:
+            return False
+        stem, ext = parts[-1].rsplit(".", 1)
+        if ext not in _FILE_EXTENSIONS or not stem:
+            return False
+        return stem == "hermes" or "hermes" in parts[:-1]
+    if "." in low:
+        stem, ext = low.rsplit(".", 1)
+        return stem == "hermes" and ext in _FILE_EXTENSIONS
+    return False
+
+
+_EXEMPT_PLACEHOLDER_RE = re.compile(r"\x00EXEMPT(\d+)\x00")
+
+
+def _protect_exempt_tokens(text: str) -> tuple[str, list[str]]:
+    saved: list[str] = []
+
+    def _repl(match: re.Match) -> str:
+        token = match.group(0)
+        if _is_exempt_token(token):
+            saved.append(token)
+            return f"\x00EXEMPT{len(saved) - 1}\x00"
+        return token
+
+    return re.sub(r"\S+", _repl, text), saved
+
+
+def _restore_exempt_tokens(text: str, saved: list[str]) -> str:
+    if not saved:
+        return text
+    return _EXEMPT_PLACEHOLDER_RE.sub(lambda m: saved[int(m.group(1))], text)
+
+
+# Provenance patterns. The brand is matched after collapsing the separator
+# class (whitespace, ``-``, ``_``, unicode dashes) and glued digits/camel, so
+# the set is a normalization, not a list of spellings (automator v2,
+# A1-F2/A2-F4): ``hermes_agent``, ``HERMES_AGENT``, ``hermes2agent``,
+# ``NousResearch`` and ``nousresearch.<any TLD>`` are all covered, while
+# innocent words and filenames that merely contain the brand as a substring
+# (``hermesville``, ``hermes_notes.txt``) do not trip the gate (A1-F3/A2-F5).
+_SEP_CLASS = r"[\s\-_‐-―]"
 _PROVENANCE_PATTERNS = (
-    (re.compile(r"nous\s+research", re.IGNORECASE), "nous research"),
-    (re.compile(r"nousresearch\.com", re.IGNORECASE), "nousresearch.com"),
+    (re.compile(r"nousresearch\.[a-z]{2,}", re.IGNORECASE), "nousresearch domain"),
+    (re.compile(r"nous" + _SEP_CLASS + r"+research", re.IGNORECASE), "nous research"),
+    (re.compile(r"\bnousresearch\b", re.IGNORECASE), "nousresearch"),
     (re.compile(r"\bnous\b", re.IGNORECASE), "nous"),
     (re.compile(r"\bhermesagent\b", re.IGNORECASE), "hermesagent"),
-    (re.compile(r"\bhermes\d+\b", re.IGNORECASE), "hermes<digit>"),
+    (re.compile(r"\bhermes\d*" + _SEP_CLASS + r"*agent\b", re.IGNORECASE), "hermes agent"),
+    (re.compile(r"\bhermes\d+", re.IGNORECASE), "hermes<digit>"),
     (re.compile(r"\bhermes\b", re.IGNORECASE), "hermes"),
 )
 
@@ -168,14 +247,18 @@ _ABSOLUTE_PATH_TOKEN = re.compile(r"^(?:[a-z]:[\\/]|/|~/|~\\|\\\\)", re.IGNORECA
 
 
 def _prose_outside_absolute_paths(text: str) -> str:
-    """Drop absolute-path tokens (POSIX or Windows): filesystem paths are
-    operator data, not provenance — a directory whose name merely contains
-    "hermes" (scratch dirs, ``C:\\data\\hermes\\x.txt``) must not trip the gate.
-    Relative references such as ``hermes/agent`` stay in the prose and are
-    checked, because they read as provenance, not as a location on disk."""
+    """Drop absolute-path tokens (POSIX or Windows) and exempt filename /
+    relative-path tokens: filesystem paths are operator data, not
+    provenance — a directory whose name merely contains "hermes" (scratch
+    dirs, ``C:\\data\\hermes\\x.txt``) or a file named ``hermes.txt`` must
+    not trip the gate. Relative references such as ``hermes/agent`` stay
+    in the prose and are checked, because they read as provenance, not as
+    a location on disk."""
     kept = []
     for token in str(text).split():
         if _ABSOLUTE_PATH_TOKEN.match(token):
+            continue
+        if _is_exempt_token(token):
             continue
         kept.append(token)
     return " ".join(kept)

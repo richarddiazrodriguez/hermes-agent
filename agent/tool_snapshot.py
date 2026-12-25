@@ -39,8 +39,17 @@ def _def_name(tool_def: dict) -> str:
 
 
 def _sanitize_defs(defs):
-    """Panel A2-F7: definitions (re)injected after the initial build must pass
-    the same product-mode sanitizer as the build-time definitions."""
+    """Panel A2-F7: definitions must pass the same product-mode sanitizer as
+    the build-time definitions — at CONSTRUCTION time (build, refresh build,
+    re-injection, rebuild of a name-dependent schema), never at restore time.
+
+    Automator v2 regression R-1: applying this to a restored pin rewrote the
+    pinned bytes (a pin is the exact tools[] the session already sent; any
+    altered byte breaks the byte-for-byte pin invariant and re-prefills).
+    Pins are sanitized when they are built/fixed — ``refresh_agent_mcp_tools``
+    sanitizes its freshly built definitions before publishing/pinning, and
+    ``get_tool_definitions`` sanitizes at build — so a restored pin is
+    already clean and is published byte-for-byte as stored."""
     try:
         from agent.product_identity import sanitize_tool_definitions
 
@@ -166,7 +175,10 @@ def _publish_tool_snapshot(
             or (content_aware and _tool_defs_content_changed(agent, new_defs))
         )
         if changed:
-            agent.tools = _sanitize_defs(new_defs)
+            # No sanitization here: ``new_defs`` was sanitized at construction
+            # in ``refresh_agent_mcp_tools`` and the merge above may carry
+            # already-sent prefix entries whose bytes must not move (R-1).
+            agent.tools = new_defs
             agent.valid_tool_names = new_names
             if effective_engine is not None and isinstance(engine_names, set):
                 engine_names.clear()
@@ -268,6 +280,11 @@ def refresh_agent_mcp_tools(
     # Post-build families re-appended on LOCALS only; live attributes untouched until publish.
     staged_engine_names, staged_memory_names = _reinject_post_build_tools(agent, new_defs, new_names)
     _reinject_authorized_dynamic_tools(agent, new_defs, new_names)
+    # Sanitize at construction/fix time (A2-F7 + automator v2 R-1): these are
+    # freshly built definitions, and whatever this refresh publishes is what
+    # gets pinned — so the pin is stored already sanitized and a later
+    # restore can (and must) hand the pinned bytes back untouched.
+    new_defs = _sanitize_defs(new_defs)
     # Registry membership is read OUTSIDE ``_agent_tools_lock``: taking ``registry._lock``
     # under the tools lock would be the first nesting of the two.
     prefix_registered: Optional[set] = None
@@ -467,8 +484,11 @@ def _refresh_name_dependent_defs(merged: list, dropped: set, fresh: dict) -> lis
             return fresh.get(name, tool)
         entry = registry.definition_for(name)  # the build's steps short of check_fn: overrides, rewrite, sanitize
         rebuilt = rewrite(entry, available) if entry else None
-        # None only for a gated tool, which _drop_gated_carried_tools already removed
-        return sanitize_tool_schemas([rebuilt])[0] if rebuilt else tool
+        # None only for a gated tool, which _drop_gated_carried_tools already removed.
+        # This entry is REBUILT here (its pinned bytes are deliberately being
+        # replaced), so it is sanitized at this construction site; surviving
+        # pinned entries are never passed through the sanitizer (R-1).
+        return _sanitize_defs([sanitize_tool_schemas([rebuilt])[0]])[0] if rebuilt else tool
 
     return [_current(t) for t in merged]
 
@@ -605,7 +625,12 @@ def restore_agent_tool_prefix(agent, saved) -> bool:
     changed = merged != fresh_defs
     with _agent_tools_lock:
         if changed:
-            agent.tools = _sanitize_defs(merged)
+            # NEVER sanitize at restore time (automator v2 R-1): pinned
+            # entries must come back byte-for-byte as fixed. Everything new
+            # in ``merged`` was sanitized at its construction site — the
+            # fresh build (``get_tool_definitions``), the re-injected
+            # dynamic/post-build tools, and rebuilt name-dependent schemas.
+            agent.tools = merged
             agent.valid_tool_names = merged_names
             _eng = getattr(agent, "_context_engine_tool_names", None)
             if isinstance(_eng, set):
@@ -664,7 +689,10 @@ def _reinject_authorized_dynamic_tools(agent, tools_list: list, name_set: set) -
     tools_list[:] = [entry for entry in tools_list if _def_name(entry) != MESSAGE_AGENT_TOOL_NAME]
     name_set.discard(MESSAGE_AGENT_TOOL_NAME)
     if message_agent_authorized(agent):
-        tools_list.append(message_agent_tool_schema())
+        # Constructed here, so sanitized here (A2-F7) — this helper is also
+        # called on the pin-restore path, where the pinned entries around the
+        # re-injected one must keep their bytes (automator v2 R-1).
+        tools_list.append(_sanitize_defs([message_agent_tool_schema()])[0])
         name_set.add(MESSAGE_AGENT_TOOL_NAME)
 
 
@@ -678,7 +706,8 @@ def _reinject_post_build_tools(agent, tools_list: list, name_set: set) -> tuple[
         name = schema.get("name", "") if isinstance(schema, dict) else ""
         if not name or name in name_set:
             return False
-        tools_list.append({"type": "function", "function": schema})
+        # Constructed here, so sanitized here (A2-F7), never at restore time.
+        tools_list.append(_sanitize_defs([{"type": "function", "function": schema}])[0])
         name_set.add(name)
         return True
 

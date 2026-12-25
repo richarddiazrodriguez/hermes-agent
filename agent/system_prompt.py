@@ -1063,6 +1063,7 @@ def reconstruct_static_prefix(agent: Any, system_message: Optional[str] = None, 
         or getattr(agent, "_static_rebuild_failed_for", None) == stored
     ):
         return
+    rebuild_failed = False
     try:
         static = build_system_prompt_parts(agent, system_message=system_message)["stable"]
         if static and stored.startswith(static):
@@ -1070,11 +1071,29 @@ def reconstruct_static_prefix(agent: Any, system_message: Optional[str] = None, 
             agent._static_rebuild_failed_for = None
             return
     except Exception:
+        rebuild_failed = True
         # Panel A2-F2: a failed rebuild must not silently keep serving the old
         # bytes; surface it at WARNING so the stale prefix is visible.
         logger.warning("static system-prefix reconstruction failed on %s", log_label, exc_info=True)
     agent._cached_system_prompt_static = None
     agent._static_rebuild_failed_for = stored
+    if rebuild_failed:
+        # Automator v2, A2-F2 remainder: in RHODIZ product mode a WARNING is
+        # not enough — the cached prompt may carry pre-port provenance and
+        # every consumer serves ``_cached_system_prompt`` as-is, so the old
+        # bytes would keep going out. Invalidate the cached prompt entirely;
+        # the next consumer rebuilds it fresh (through the product gate on
+        # the main restore path) instead of serving the stale bytes. Outside
+        # product mode the legacy fail-open contract stands: the stored
+        # prompt remains authoritative on a parts-builder crash.
+        try:
+            from agent.product_identity import is_rhodiz_product_mode
+
+            product_mode = is_rhodiz_product_mode()
+        except Exception:
+            product_mode = False
+        if product_mode:
+            agent._cached_system_prompt = None
 
 
 def format_tools_for_system_message(agent: Any) -> str:
