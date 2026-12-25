@@ -58,9 +58,14 @@ async def test_send_voice_marks_media_as_native_voice():
     )
 
     assert result.success
+    # fresh_session=True (frente voz-espejo-duplicado, 2026-11-16):
+    # send_voice envía con sesión aiohttp por llamada para ser usable
+    # desde loops ajenos al del gateway (el plugin rhodiz-core lo llama
+    # vía model_tools._run_async); la marca de voz nativa no cambia.
     adapter._send_media_to_bridge.assert_awaited_once_with(
         "15551234567",
         "/tmp/rhodiz-reply.wav",
         "voice",
         None,
+        fresh_session=True,
     )
