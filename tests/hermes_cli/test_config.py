@@ -39,6 +39,13 @@ class TestEnsureHermesHome:
             assert soul_path.exists()
             assert soul_path.read_text(encoding="utf-8").strip() != ""
 
+    def test_seeded_soul_is_rhodiz_product_identity(self, tmp_path):
+        with patch.dict(os.environ, {"HERMES_HOME": str(tmp_path)}):
+            ensure_hermes_home()
+            text = (tmp_path / "SOUL.md").read_text(encoding="utf-8")
+            assert text.startswith("You are RHODIZ IA")
+            assert "created by RHODIZ IT LLC" in text
+            assert not text.startswith("You are Hermes Agent")
 
     def test_upgrades_legacy_template_soul_md(self, tmp_path):
         # Older installers seeded a comment-only scaffold that shadowed the

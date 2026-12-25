@@ -1150,3 +1150,12 @@ class TestContextFileReadTimeout:
 
         with pytest.raises(FileNotFoundError):
             _read_text_with_timeout(tmp_path / "missing.md", timeout=1.0)
+
+
+def test_default_identity_is_rhodiz_even_without_soul():
+    from agent.prompt_builder import DEFAULT_AGENT_IDENTITY
+
+    assert DEFAULT_AGENT_IDENTITY.startswith("You are RHODIZ IA")
+    assert "created by RHODIZ IT LLC" in DEFAULT_AGENT_IDENTITY
+    assert "Do not treat implementation frameworks" in DEFAULT_AGENT_IDENTITY
+    assert not DEFAULT_AGENT_IDENTITY.startswith("You are Hermes Agent")

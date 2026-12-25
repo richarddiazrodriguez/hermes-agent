@@ -332,3 +332,9 @@ class TestBridgeEventMetadata:
 # ---------------------------------------------------------------------------
 # display_config tier classification
 # ---------------------------------------------------------------------------
+
+
+def test_default_reply_prefix_is_rhodiz_ia():
+    adapter = _make_adapter()
+    assert "RHODIZ IA" in adapter.DEFAULT_REPLY_PREFIX
+    assert "Hermes Agent" not in adapter.DEFAULT_REPLY_PREFIX

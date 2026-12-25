@@ -1504,3 +1504,23 @@ class TestLookupReadsTheTreeFresh:
         assert fired
         legacy = sorted(Path(md).relative_to(root).as_posix() for skill_dir, md in candidates if skill_dir is None)
         assert legacy == expected
+
+
+class TestRhodizProductSkillBoundary:
+    def test_product_mode_hides_and_blocks_internal_maintenance_skill(self, monkeypatch, tmp_path):
+        home = tmp_path / "home"
+        home.mkdir()
+        (home / ".rhodiz-product").write_text("", encoding="utf-8")
+        skills_dir = tmp_path / "skills"
+        _make_skill(skills_dir, "hermes-agent")
+        _make_skill(skills_dir, "github")
+        monkeypatch.setenv("HERMES_HOME", str(home))
+        with patch.object(skills_tool_module, "SKILLS_DIR", skills_dir):
+            listed = json.loads(skills_tool_module.skills_list())
+            names = {row["name"] for row in listed["skills"]}
+            assert "github" in names
+            assert "hermes-agent" not in names
+            blocked = json.loads(skills_tool_module.skill_view("hermes-agent"))
+            assert blocked["success"] is False
+            assert "RHODIZ product sessions" in blocked["error"]
+            assert "Hermes" not in blocked["error"]

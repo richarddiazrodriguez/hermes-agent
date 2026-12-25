@@ -289,6 +289,7 @@ class TestCodingContextBlock:
 def test_shared_project_context_precedes_worktree_bytes(monkeypatch, tmp_path):
     import os
 
+    monkeypatch.setenv("RHODIZ_PRODUCT_MODE", "0")  # ordering/stability under test, not identity
     monkeypatch.setenv("TERMINAL_ENV", "local")
     prompts = []
     for name in ("worktree-a", "worktree-b"):
@@ -420,6 +421,7 @@ class TestNamedProfileHintIntegration:
     def test_real_hermes_home_under_profiles_renders_correct_paths(
         self, tmp_path, monkeypatch
     ):
+        monkeypatch.setenv("RHODIZ_PRODUCT_MODE", "0")  # non-product branch under test
         root = tmp_path / ".hermes"
         profile_home = root / "profiles" / "coder"
         profile_home.mkdir(parents=True)
@@ -450,6 +452,7 @@ class TestNamedProfileHintIntegration:
 
     def test_real_default_home_renders_default_branch(self, tmp_path, monkeypatch):
         """HERMES_HOME at the root resolves to the default profile, unchanged."""
+        monkeypatch.setenv("RHODIZ_PRODUCT_MODE", "0")  # non-product branch under test
         root = tmp_path / ".hermes"
         root.mkdir(parents=True)
 
@@ -469,9 +472,60 @@ class TestNamedProfileHintIntegration:
         assert f"under {root}/profiles/<name>/." in prompt
 
 
+class TestRhodizProfileHint:
+    """Product mode renders the RHODIZ profile line and discloses no home paths."""
+
+    def test_product_default_home_renders_rhodiz_line(self, tmp_path, monkeypatch):
+        root = tmp_path / ".hermes"
+        root.mkdir(parents=True)
+        (root / "SOUL.md").write_text(
+            "You are RHODIZ IA, created by RHODIZ IT LLC.\n", encoding="utf-8")
+        monkeypatch.setattr(Path, "home", lambda: tmp_path)
+        monkeypatch.setenv("HERMES_HOME", str(root))
+        monkeypatch.delenv("TERMINAL_CWD", raising=False)
+        monkeypatch.delenv("RHODIZ_PRODUCT_MODE", raising=False)
+        agent = _make_agent(valid_tool_names=["read_file"])
+        with patch("agent.coding_context._coding_mode", return_value="off"):
+            prompt = "\n\n".join(_prompt_parts(agent).values())
+        assert "Active RHODIZ profile: default." in prompt
+        assert "Active Hermes profile" not in prompt
+
+    def test_product_named_home_renders_rhodiz_line(self, tmp_path, monkeypatch):
+        root = tmp_path / ".hermes"
+        profile_home = root / "profiles" / "coder"
+        profile_home.mkdir(parents=True)
+        (profile_home / "SOUL.md").write_text(
+            "You are RHODIZ IA, created by RHODIZ IT LLC.\n", encoding="utf-8")
+        monkeypatch.setattr(Path, "home", lambda: tmp_path)
+        monkeypatch.setenv("HERMES_HOME", str(profile_home))
+        monkeypatch.delenv("TERMINAL_CWD", raising=False)
+        monkeypatch.delenv("RHODIZ_PRODUCT_MODE", raising=False)
+        agent = _make_agent(valid_tool_names=["read_file"])
+        with patch("agent.coding_context._coding_mode", return_value="off"):
+            prompt = "\n\n".join(_prompt_parts(agent).values())
+        assert "Active RHODIZ profile: coder." in prompt
+        assert "Active Hermes profile" not in prompt
+
+    def test_product_prompt_is_byte_stable_across_rebuilds(self, tmp_path, monkeypatch):
+        root = tmp_path / ".hermes"
+        root.mkdir(parents=True)
+        (root / "SOUL.md").write_text(
+            "You are RHODIZ IA, created by RHODIZ IT LLC.\n", encoding="utf-8")
+        monkeypatch.setattr(Path, "home", lambda: tmp_path)
+        monkeypatch.setenv("HERMES_HOME", str(root))
+        monkeypatch.delenv("TERMINAL_CWD", raising=False)
+        monkeypatch.delenv("RHODIZ_PRODUCT_MODE", raising=False)
+        agent = _make_agent(valid_tool_names=["read_file"])
+        with patch("agent.coding_context._coding_mode", return_value="off"):
+            first = "\n\n".join(_prompt_parts(agent).values())
+            second = "\n\n".join(_prompt_parts(agent).values())
+        assert first == second
+
+
 def test_stable_tier_is_identical_across_homes(tmp_path, monkeypatch):
     """The profile line names the home path, so it must live outside the stable tier:
     every home/profile on a host then shares one cacheable stable prefix."""
+    monkeypatch.setenv("RHODIZ_PRODUCT_MODE", "0")  # non-product branch under test
     monkeypatch.delenv("TERMINAL_CWD", raising=False)
     tiers = []
     for name in ("a", "b"):
@@ -501,6 +555,7 @@ def test_build_system_prompt_records_stable_prefix():
 
 def test_coding_prompt_orders_shared_context_before_workspace(monkeypatch):
     """Keep workspace guidance intact after the shared context."""
+    monkeypatch.setenv("RHODIZ_PRODUCT_MODE", "0")  # non-product branch under test
     from agent import system_prompt
 
     agent = _make_agent(

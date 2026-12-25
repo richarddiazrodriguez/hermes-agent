@@ -113,3 +113,29 @@ def test_config_pins_the_shared_limit(tmp_path, monkeypatch):
     manager = PluginManager()
     _context(manager).register_system_prompt_section("a.rules", "r" * 5_000)
     assert "is not shown" in manager.render_system_prompt_sections({}, 200_000)[0].content
+
+
+def test_rhodiz_persona_section_renders_at_its_full_registered_budget():
+    manager = PluginManager()
+    _context(manager, "rhodiz-personality").register_system_prompt_section(
+        "rhodiz.personality", "P" * 8_000, max_chars=8_000)
+    rendered = manager.render_system_prompt_sections({}, None)
+    assert len(rendered) == 1
+    assert "P" * 8_000 in rendered[0].content
+    assert "is not shown" not in rendered[0].content
+
+
+def test_product_prompt_markers_are_brand_neutral():
+    from hermes_cli.plugins import (
+        PLUGIN_SECTIONS_END,
+        PLUGIN_SECTIONS_START,
+        format_system_prompt_sections,
+    )
+
+    manager = PluginManager()
+    _context(manager).register_system_prompt_section("example.rules", "body")
+    framed = format_system_prompt_sections(manager.render_system_prompt_sections({}, None))
+    assert PLUGIN_SECTIONS_START == "<!-- agent-plugin-sections:start -->"
+    assert PLUGIN_SECTIONS_END == "<!-- agent-plugin-sections:end -->"
+    assert "hermes-plugin" not in framed
+    assert "agent-plugin-section-chars" in framed
