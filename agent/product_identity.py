@@ -401,6 +401,31 @@ def _fold_judgeable_form(text: str) -> str:
       skeleton follows, so times (``12:30``), URLs and prose
       ``key:value`` pairs are untouched (automator v9,
       F-V9-1/F-V9-2).
+
+    - the segment notion enumerates its separators, and the
+      enumeration is the defect one round later: behind ANY
+      other intra-token separator (``x/ʼhermes-agent.txtʼ``,
+      ``dir/ʼnousʼ``, an Lm deeper inside a URL) the dressed
+      run was no edge and evaded, while its true-quote twin —
+      whose quote yields its ``\\b`` behind any separator —
+      was judged. The edge is a property, not a list: a word
+      character is a Unicode letter or number (category L*/N*)
+      or a combining mark (M*) continuing one, and every other
+      character is a separator by property. An Lm run is an
+      edge run when either of its flanks touches a separator
+      by property or a core end — it opens a segment behind
+      the separator, or closes one in front of it — judged by
+      ``_separator_edge_lm_spans`` over the same peeled core.
+      Every separator of the enumerated segment class is a
+      non-word character, so the property subsumes the Lm
+      effect of the segment recognition (which keeps its
+      pinned semantics); an Lm flanked by word characters on
+      both sides (``donʼt``, ``lʼagent``, ``x;donʼt``,
+      ``x:donʼt``) touches no separator and is never folded,
+      and the fold can only matter where a brand skeleton
+      follows, so times (``12:30:45``), dates, full URLs,
+      POSIX and Windows paths and prose lists stay untouched
+      (automator v10-bis, F-V10BIS-1).
     """
     chars = list(text)
     edge = [False] * len(chars)
@@ -468,6 +493,25 @@ def _fold_judgeable_form(text: str) -> str:
             while k >= sstart and _is_edge_dressing(chars[k]):
                 edge[k] = True
                 k -= 1
+        # The segment notion above still enumerates its
+        # separators; the edge is a PROPERTY, not a list. An Lm
+        # run whose flank touches a separator by property — any
+        # character that is not a word character (see
+        # ``_is_word_char``) — or a core end opens or closes a
+        # segment behind that separator, whatever it is (``/``,
+        # ``|``, ``?``, ``#``, ``_``, brackets, a backtick, …),
+        # and is an edge run: ``_separator_edge_lm_spans``
+        # recognizes exactly those runs (automator v10-bis,
+        # F-V10BIS-1). Every separator of the enumerated class
+        # is a non-word character, so this recognition subsumes
+        # the Lm effect of the segment spans above; an Lm
+        # flanked by word characters on both sides — the
+        # apostrophe of ``donʼt`` behind any separator too
+        # (``x;donʼt``, ``x:donʼt``) — is in no span and is
+        # never folded.
+        for lm_start, lm_end in _separator_edge_lm_spans(text[i:j + 1]):
+            for k in range(i + lm_start, i + lm_end):
+                edge[k] = True
     out: list[str] = []
     for i, ch in enumerate(chars):
         category = unicodedata.category(ch)
@@ -605,6 +649,56 @@ def _dressing_led_segments(core: str) -> list[tuple[int, int]]:
     return spans
 
 
+def _is_word_char(ch: str) -> bool:
+    """Whether ``ch`` is a word character, by Unicode property:
+    a letter (category L*), a number (N*), or a combining mark
+    (M*) — a mark continues the character it dresses, so the
+    flank it presents is that character's. Every other
+    character — punctuation of every subcategory (connector
+    punctuation ``_`` included), symbols, separators, control
+    characters — is NOT a word character: it is a separator by
+    property. This is the ONE definition of the separator
+    property for edge recognition; no separator is enumerated
+    anywhere in it (automator v10-bis, F-V10BIS-1)."""
+    return unicodedata.category(ch)[0] in "LMN"
+
+
+def _separator_edge_lm_spans(core: str) -> list[tuple[int, int]]:
+    """The ``[start, end)`` spans of the Lm runs of ``core``
+    that are edge runs BY PROPERTY: a maximal run of Lm
+    characters is an edge run when either of its flanks
+    touches a separator — a character that is not a word
+    character (see ``_is_word_char``), whatever it is — or a
+    core end. Such a run opens a segment behind that
+    separator (``x/ʼhermes-agent.txtʼ``, ``dir/ʼnousʼ``, an
+    Lm behind ``|``, ``?``, ``#``, ``_``, a bracket or a
+    backtick, and every separator of the enumerated segment
+    class alike), or closes a segment in front of one — the
+    position a true quote yields its ``\\b`` in, so the
+    dressed form is judged exactly as its twin. An Lm run
+    flanked by word characters on BOTH sides is inside a
+    word — the apostrophe of ``donʼt`` or ``lʼagent``, also
+    behind a separator (``x;donʼt``, ``x:donʼt``) — and is
+    never returned. Edge RECOGNITION in the judgeable form
+    only, like ``_dressing_led_segments``: the exemption
+    judgment never consumes this."""
+    spans: list[tuple[int, int]] = []
+    idx = 0
+    while idx < len(core):
+        if unicodedata.category(core[idx]) != "Lm":
+            idx += 1
+            continue
+        end = idx + 1
+        while end < len(core) and unicodedata.category(core[end]) == "Lm":
+            end += 1
+        opens = idx == 0 or not _is_word_char(core[idx - 1])
+        closes = end == len(core) or not _is_word_char(core[end])
+        if opens or closes:
+            spans.append((idx, end))
+        idx = end
+    return spans
+
+
 def _is_exempt_token(token: str) -> bool:
     core = _strip_token_edges(str(token))
     if not core:
@@ -631,7 +725,17 @@ def _is_exempt_token(token: str) -> bool:
         parts = [p for p in re.split(r"[/\\]", low) if p]
         if not parts:
             return False
-        stem = _strip_extension_chain(parts[-1])
+        # The last component is a filename with edges of its own:
+        # strip them before the stem rule, exactly as the token's
+        # and the value's edges are stripped above, so a dressed
+        # operator filename behind a path separator
+        # (``path=dir/ʼhermes.txt``) is judged as its true-quote
+        # twin is. The stem rule itself does not move: a dressed
+        # construction behind the same separator
+        # (``dir/ʼhermes-agent.txtʼ``) still fails it and stays
+        # provenance (automator v8 innocent, restored in v11 when
+        # the property fold made the dressed form visible).
+        stem = _strip_extension_chain(_strip_token_edges(parts[-1]))
         if stem is None:
             return False
         return _stem_is_exempt(stem) or "hermes" in parts[:-1]
