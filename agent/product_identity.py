@@ -122,16 +122,21 @@ def sanitize_model_visible_text(text: str, *, home: str | Path | None = None) ->
     # Bare domains (no scheme) are provenance too, and must not survive as
     # ``internal-runtime.nousresearch.com`` (panel A1-F2). The Nous
     # construction and the digit-bearing rules are judged on the
-    # digit-folded normal form (see _sub_on_folded_form), so gate and
-    # sanitizer share one category-based notion of digit (automator v5,
-    # F-V5-1/F-V5-2).
+    # judgeable normal form (see _sub_on_folded_form), so gate and
+    # sanitizer share one category-based notion of digit, mark and
+    # edge dressing (automator v5, F-V5-1/F-V5-2; automator v6,
+    # F-V6-3/F-V6-4).
     out = _sub_on_folded_form(_NOUS_DOMAIN_SANITIZE_RE, "RHODIZ internal documentation", out)
     out = _sub_on_folded_form(_NOUS_PROSE_SANITIZE_RE, "upstream developers", out)
     # Glued camel form (automator v2): ``NousResearch`` with no separator.
-    out = re.sub(r"\bNousResearch\b", "upstream developers", out, flags=re.IGNORECASE)
-    out = re.sub(r"\bNous\b", "upstream developers", out, flags=re.IGNORECASE)
-    out = re.sub(r"\bhermes-agent(?:-[A-Za-z0-9_.-]+)?\b", "internal-runtime", out, flags=re.IGNORECASE)
-    out = re.sub(r"\bHermes\s+Agent\b", "RHODIZ IA", out, flags=re.IGNORECASE)
+    # The bare-word rules are judged on the judgeable form too: left on
+    # the raw text they could not see dressed provenance the gate
+    # blocks, and the two surfaces would disagree (automator v6,
+    # F-V6-4 coherence).
+    out = _sub_on_folded_form(_NOUS_GLUED_SANITIZE_RE, "upstream developers", out)
+    out = _sub_on_folded_form(_NOUS_BARE_SANITIZE_RE, "upstream developers", out)
+    out = _sub_on_folded_form(_HERMES_AGENT_NAME_SANITIZE_RE, "internal-runtime", out)
+    out = _sub_on_folded_form(_HERMES_AGENT_PHRASE_SANITIZE_RE, "RHODIZ IA", out)
     # Separator/digit-glued agent forms (automator v2; normalized in v3 of
     # the automator's rounds): ``hermes_agent``, ``HERMES_AGENT``,
     # ``hermes2agent``, and the separator-before-digit family
@@ -147,10 +152,10 @@ def sanitize_model_visible_text(text: str, *, home: str | Path | None = None) ->
     # same normalized construction without the ``agent`` suffix.
     out = _sub_on_folded_form(_HERMES_SEP_DIGIT_SANITIZE_RE, "internal-runtime", out)
     # Glued forms (panel A2-F4): ``hermesagent``, ``hermes2``, ``hermes/agent``.
-    out = re.sub(r"\bhermesagent\b", "internal-runtime", out, flags=re.IGNORECASE)
+    out = _sub_on_folded_form(_HERMES_GLUED_SANITIZE_RE, "internal-runtime", out)
     out = _sub_on_folded_form(_HERMES_DIGIT_SANITIZE_RE, "internal-runtime", out)
     out = re.sub(r"\bhermes/agent\b", "internal-runtime/agent", out, flags=re.IGNORECASE)
-    out = re.sub(r"\bHermes\b", "RHODIZ IA", out, flags=re.IGNORECASE)
+    out = _sub_on_folded_form(_HERMES_BARE_SANITIZE_RE, "RHODIZ IA", out)
     return _restore_exempt_tokens(out, _exempt_saved)
 
 
@@ -197,13 +202,52 @@ _FILE_EXTENSIONS = frozenset({
     "ts", "sh", "bash", "html", "htm", "xml", "sql", "db", "sqlite",
     "eml", "ics", "mp3", "mp4", "wav", "mov",
 })
-# Typographic quotes («» ‹› ‘’ ‚ “” „ ′″) dress a token exactly as the
-# straight quotes and the backtick do — they are the habitual citation
-# outside markdown — so the exempt-token notion strips them at both
-# edges too (automator v5, F-V5-3).
-_TOKEN_QUOTES = "\"'`«»‹›‘’‚“”„′″"
-_TOKEN_EDGE_PUNCT = ".,;:!?)]}>" + _TOKEN_QUOTES
-_TOKEN_LEAD_PUNCT = "([{\"<" + _TOKEN_QUOTES
+# Edge dressing is judged by Unicode CATEGORY, never by a glyph
+# list: a character dresses a token edge when its category is
+# punctuation that opens, closes or quotes (Ps/Pe/Pi/Pf/Po — the
+# ASCII brackets and quotes, guillemets, curly and reversed quotes,
+# fullwidth quotes, primes, and the CJK brackets 「」『』〈〉《》
+# 【】〔〕), a symbol used as dressing (Sk/Sm/So — the backtick and
+# the acute accent are Sk, the angle brackets are Sm, the dingbat
+# quote ornaments ❛❜ are So), or a modifier letter (Lm — U+02BC
+# and U+02C8 act as apostrophes in many orthographies). Dashes (Pd)
+# and connector punctuation (Pc, the underscore) are NOT dressing:
+# they are name glue in this module's model (``hermes-notes``,
+# ``my_hermes``). The v5/v6 corrections enumerated quote glyphs in
+# ``_TOKEN_QUOTES`` and every unlisted sister — CJK brackets,
+# reversed-9 quotes, fullwidth quotes, dingbat ornaments, the
+# Armenian apostrophe, the acute accent — dressed an innocent file
+# straight past the exemption (automator v6, F-V6-1/F-V6-2/F-V6-4).
+# The dressing never decides by itself: the peeled core still has
+# to pass the stem rule below, so a wider edge cannot launder a
+# brand construction into an exemption.
+_EDGE_DRESSING_CATEGORIES = frozenset({
+    "Ps", "Pe", "Pi", "Pf", "Po",
+    "Sk", "Sm", "So",
+    "Lm",
+})
+
+
+def _is_edge_dressing(ch: str) -> bool:
+    """Whether ``ch`` is strippable edge dressing, by Unicode
+    category (see the table above). This is the ONE definition of a
+    strippable token edge, shared by the exempt judgment and by the
+    judgeable form, so gate and sanitizer cannot disagree about
+    what a token's edges are."""
+    return unicodedata.category(ch) in _EDGE_DRESSING_CATEGORIES
+
+
+def _strip_token_edges(token: str) -> str:
+    """Peel the maximal leading and trailing runs of edge dressing
+    (by category) off a token, returning its core. Dressing INSIDE
+    the token is never touched: an internal apostrophe (``don't``,
+    ``l'agent``, ``donʼt``) is part of the word, not an edge."""
+    start, end = 0, len(token)
+    while start < end and _is_edge_dressing(token[start]):
+        start += 1
+    while end > start and _is_edge_dressing(token[end - 1]):
+        end -= 1
+    return token[start:end]
 
 
 def _strip_extension_chain(low: str) -> str | None:
@@ -283,24 +327,67 @@ def _is_digit_char(ch: str) -> bool:
     return ch.isdigit() or unicodedata.category(ch) in ("Nd", "No")
 
 
-def _fold_digit_chars(text: str) -> str:
-    """The digit-folded normal form shared by gate and sanitizer: every
-    digit character (by category, see ``_is_digit_char``) becomes the
-    ASCII digit ``0``. The fold is length-preserving and maps word
-    characters to word characters, so match spans and word boundaries
-    in the folded form are spans and boundaries of the original text,
-    and the patterns below can read ``\\d`` as exactly the category
-    digits."""
-    return "".join("0" if _is_digit_char(ch) else ch for ch in text)
+def _fold_judgeable_form(text: str) -> str:
+    """The judgeable normal form shared by gate and sanitizer. It is
+    length-preserving and maps word characters to word characters,
+    so match spans and word boundaries in the folded form are spans
+    and boundaries of the original text, and the patterns below can
+    read ``\\d`` as exactly the category digits. Three folds, all by
+    Unicode category, none by glyph list:
+
+    - every digit character (category Nd/No, see ``_is_digit_char``)
+      becomes the ASCII digit ``0`` — the digit fold of the v6
+      correction;
+    - every combining mark (category Mn/Me/Mc) becomes ``0`` too: a
+      mark dresses its base character — the keycap sequence digit +
+      U+20E3 is the standard spelling of that digit — so a dressed
+      digit, or a dressed letter inside a brand word, reads as its
+      base plus digit-class noise in the hermes gap and in the Nous
+      construction alike (automator v6, F-V6-3). Outside a brand
+      construction the fold is invisible: no provenance pattern can
+      match without the brand skeleton, and the sanitizer splices
+      replacements into the original text, so innocent marks are
+      never rewritten;
+    - a modifier letter (category Lm) sitting inside a token-edge
+      dressing run (see ``_is_edge_dressing``) becomes a straight
+      quote: Lm quotes (U+02BC, U+02C8) are word characters, so
+      without this fold they neither strip as dressing nor yield
+      the word boundary a true quote yields, and Lm-dressed
+      provenance was invisible to both surfaces (automator v6,
+      F-V6-4). An Lm char INSIDE a token — the apostrophe of
+      ``donʼt`` — is in no edge run and is never folded.
+    """
+    chars = list(text)
+    edge = [False] * len(chars)
+    for match in re.finditer(r"\S+", text):
+        start, end = match.start(), match.end()
+        i = start
+        while i < end and _is_edge_dressing(chars[i]):
+            edge[i] = True
+            i += 1
+        j = end - 1
+        while j >= i and _is_edge_dressing(chars[j]):
+            edge[j] = True
+            j -= 1
+    out: list[str] = []
+    for i, ch in enumerate(chars):
+        category = unicodedata.category(ch)
+        if _is_digit_char(ch) or category in ("Mn", "Me", "Mc"):
+            out.append("0")
+        elif edge[i] and category == "Lm":
+            out.append("'")
+        else:
+            out.append(ch)
+    return "".join(out)
 
 
 def _sub_on_folded_form(pattern: re.Pattern[str], repl: str, text: str) -> str:
-    """Substitute ``pattern`` matches judged on the digit-folded normal
+    """Substitute ``pattern`` matches judged on the judgeable normal
     form, splicing the replacements into the ORIGINAL text. Because the
     fold preserves length, spans found in the folded form are spans of
-    the original; digit glyphs outside a match are never rewritten, so
-    innocent text stays byte-for-byte identical."""
-    folded = _fold_digit_chars(text)
+    the original; digit glyphs, marks and dressing outside a match are
+    never rewritten, so innocent text stays byte-for-byte identical."""
+    folded = _fold_judgeable_form(text)
     pieces: list[str] = []
     last = 0
     for match in pattern.finditer(folded):
@@ -328,7 +415,7 @@ def _leading_digit_run(component: str) -> int:
 
 
 def _is_exempt_token(token: str) -> bool:
-    core = str(token).strip(_TOKEN_LEAD_PUNCT).rstrip(_TOKEN_EDGE_PUNCT)
+    core = _strip_token_edges(str(token))
     if not core:
         return False
     # A filename used as a ``key=value`` config value (``file=hermes.txt``)
@@ -346,7 +433,7 @@ def _is_exempt_token(token: str) -> bool:
             # stem rule still rejects a dressed construction
             # (``file=`hermes-agent.txt``` stays blocked) (automator v5,
             # F-V5-3).
-            core = value.strip(_TOKEN_LEAD_PUNCT).rstrip(_TOKEN_EDGE_PUNCT)
+            core = _strip_token_edges(value)
             if not core:
                 return False
     low = core.lower()
@@ -402,7 +489,7 @@ _SEP_CLASS = r"[\s\-_‐-―]"
 # of enumerating spellings, and the gate and the sanitizer share this one
 # class so they cannot disagree (automator v3, F-A/F-B).
 # Digits in the brand constructions are judged by Unicode CATEGORY on the
-# digit-folded normal form (see ``_fold_digit_chars``): every character of
+# judgeable normal form (see ``_fold_judgeable_form``): every character of
 # category Nd or No has become an ASCII digit there, so ``\d`` in the
 # classes below denotes exactly the category digits — ASCII, Nd and the
 # whole of No (superscripts, subscripts, circled, parenthesized, dingbat
@@ -449,12 +536,23 @@ _PROVENANCE_PATTERNS = (
     (re.compile(r"\bhermes\b", re.IGNORECASE), "hermes"),
 )
 
-# Sanitizer rules judged on the digit-folded normal form (applied via
+# Sanitizer rules judged on the judgeable normal form (applied via
 # _sub_on_folded_form, in the chain order of sanitize_model_visible_text).
 _NOUS_DOMAIN_SANITIZE_RE = re.compile(
     r"[^\s)\]>]*" + _NOUS_CONSTRUCTION + r"\.[a-z]{2,}[^\s)\]>]*", re.IGNORECASE
 )
 _NOUS_PROSE_SANITIZE_RE = re.compile(r"\b" + _NOUS_CONSTRUCTION + r"[\w]*", re.IGNORECASE)
+# The bare-word rules live on the judgeable form too, so a dressed
+# occurrence the gate blocks is one the sanitizer can clean
+# (automator v6, F-V6-4 coherence).
+_NOUS_GLUED_SANITIZE_RE = re.compile(r"\bNousResearch\b", re.IGNORECASE)
+_NOUS_BARE_SANITIZE_RE = re.compile(r"\bnous\b", re.IGNORECASE)
+_HERMES_AGENT_NAME_SANITIZE_RE = re.compile(
+    r"\bhermes-agent(?:-[A-Za-z0-9_.-]+)?\b", re.IGNORECASE
+)
+_HERMES_AGENT_PHRASE_SANITIZE_RE = re.compile(r"\bHermes\s+Agent\b", re.IGNORECASE)
+_HERMES_GLUED_SANITIZE_RE = re.compile(r"\bhermesagent\b", re.IGNORECASE)
+_HERMES_BARE_SANITIZE_RE = re.compile(r"\bHermes\b", re.IGNORECASE)
 _HERMES_AGENT_SANITIZE_RE = re.compile(
     r"\bhermes" + _BRAND_GAP_CLASS + r"*agent[\w]*", re.IGNORECASE
 )
@@ -487,9 +585,10 @@ def _prose_outside_absolute_paths(text: str) -> str:
 def assert_rhodiz_model_context_clean(text: str, *, home: str | Path | None = None) -> None:
     if not is_rhodiz_product_mode(home):
         return
-    # Judged on the same digit-folded normal form the sanitizer uses,
-    # so the two surfaces cannot disagree about what a digit is.
-    prose = _fold_digit_chars(_prose_outside_absolute_paths(text))
+    # Judged on the same judgeable normal form the sanitizer uses,
+    # so the two surfaces cannot disagree about what a digit, a mark
+    # or a token edge is.
+    prose = _fold_judgeable_form(_prose_outside_absolute_paths(text))
     leaks = [label for pattern, label in _PROVENANCE_PATTERNS if pattern.search(prose)]
     if leaks:
         logger.warning(
