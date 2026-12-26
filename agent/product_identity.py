@@ -3,6 +3,7 @@ from __future__ import annotations
 import logging
 import os
 import re
+import unicodedata
 from pathlib import Path
 from typing import Any
 
@@ -120,8 +121,8 @@ def sanitize_model_visible_text(text: str, *, home: str | Path | None = None) ->
     out = re.sub(r"https?://[^\s)\]>]*hermes[^\s)\]>]*", "RHODIZ internal documentation", out, flags=re.IGNORECASE)
     # Bare domains (no scheme) are provenance too, and must not survive as
     # ``internal-runtime.nousresearch.com`` (panel A1-F2).
-    out = re.sub(r"[^\s)\]>]*nousresearch\.[a-z]{2,}[^\s)\]>]*", "RHODIZ internal documentation", out, flags=re.IGNORECASE)
-    out = re.sub(r"\bNous" + _SEP_CLASS + r"+Research\b", "upstream developers", out, flags=re.IGNORECASE)
+    out = re.sub(r"[^\s)\]>]*nousresearch" + _DIGIT_CLASS + r"*\.[a-z]{2,}[^\s)\]>]*", "RHODIZ internal documentation", out, flags=re.IGNORECASE)
+    out = re.sub(r"\bNous" + _BRAND_GAP_CLASS + r"*Research[\w]*", "upstream developers", out, flags=re.IGNORECASE)
     # Glued camel form (automator v2): ``NousResearch`` with no separator.
     out = re.sub(r"\bNousResearch\b", "upstream developers", out, flags=re.IGNORECASE)
     out = re.sub(r"\bNous\b", "upstream developers", out, flags=re.IGNORECASE)
@@ -137,13 +138,13 @@ def sanitize_model_visible_text(text: str, *, home: str | Path | None = None) ->
     # of the brand, never filenames (the underscore/digit makes a word
     # character run, so the plain ``\bhermes\b`` rules below cannot see
     # them).
-    out = re.sub(r"\bhermes" + _BRAND_GAP_CLASS + r"*agent\b", "internal-runtime", out, flags=re.IGNORECASE)
+    out = re.sub(r"\bhermes" + _BRAND_GAP_CLASS + r"*agent[\w]*", "internal-runtime", out, flags=re.IGNORECASE)
     # Separator before a bare digit (``hermes_2``, ``hermes__2024``): the
     # same normalized construction without the ``agent`` suffix.
-    out = re.sub(r"\bhermes" + _SEP_CLASS + r"*(?=\d)", "internal-runtime", out, flags=re.IGNORECASE)
+    out = re.sub(r"\bhermes" + _SEP_CLASS + r"*(?=" + _DIGIT_CLASS + r")", "internal-runtime", out, flags=re.IGNORECASE)
     # Glued forms (panel A2-F4): ``hermesagent``, ``hermes2``, ``hermes/agent``.
     out = re.sub(r"\bhermesagent\b", "internal-runtime", out, flags=re.IGNORECASE)
-    out = re.sub(r"\bhermes(?=\d+\b)", "internal-runtime", out, flags=re.IGNORECASE)
+    out = re.sub(r"\bhermes(?=" + _DIGIT_CLASS + r")", "internal-runtime", out, flags=re.IGNORECASE)
     out = re.sub(r"\bhermes/agent\b", "internal-runtime/agent", out, flags=re.IGNORECASE)
     out = re.sub(r"\bHermes\b", "RHODIZ IA", out, flags=re.IGNORECASE)
     return _restore_exempt_tokens(out, _exempt_saved)
@@ -192,8 +193,8 @@ _FILE_EXTENSIONS = frozenset({
     "ts", "sh", "bash", "html", "htm", "xml", "sql", "db", "sqlite",
     "eml", "ics", "mp3", "mp4", "wav", "mov",
 })
-_TOKEN_EDGE_PUNCT = ".,;:!?)]}>\"'"
-_TOKEN_LEAD_PUNCT = "([{\"'<"
+_TOKEN_EDGE_PUNCT = ".,;:!?)]}>\"'`"
+_TOKEN_LEAD_PUNCT = "([{\"'<`"
 
 
 def _strip_extension_chain(low: str) -> str | None:
@@ -228,22 +229,65 @@ def _stem_is_exempt(stem: str) -> bool:
     parts = stem.split("-")
     if "hermes" not in parts:
         return False
-    squeezed = stem.replace("-", "")
-    if squeezed == "hermesagent" or re.fullmatch(r"hermes\d+(agent)?", squeezed):
-        return False
     for i, part in enumerate(parts):
         if part != "hermes":
             continue
-        rest = [p for p in parts[i + 1:] if not p.isdigit()]
-        if rest and rest[0] == "agent":
+        # Judge the component tail that starts at the brand, skipping the
+        # empty components a double hyphen leaves (``hermes--agent``).
+        tail = [p for p in parts[i + 1:] if p]
+        if not tail:
+            continue
+        nxt = tail[0]
+        # ``agent`` as the next component, with any word suffix glued on
+        # (``hermes-agent2``, ``hermes-agents``), is the brand
+        # construction — a trailing word character does not save it,
+        # exactly as in prose (automator v4, F-V4-1/F-V4-4).
+        if nxt.startswith("agent"):
             return False
+        run = _leading_digit_run(nxt)
+        if run:
+            # A digit-led component right after the brand is the version
+            # construction (``hermes-2``, ``my-hermes-2``,
+            # ``hermes-2-notes``, ``hermes-2agent``) — except a four-digit
+            # year, which reads as a date stamp on an operator file
+            # (``backup-hermes-2024``, ``hermes-2024-notes``), not as a
+            # product version. A year that still carries ``agent``
+            # behind it is the construction again.
+            if nxt[run:].startswith("agent"):
+                return False
+            if run != 4:
+                return False
+            if len(tail) > 1 and tail[1].startswith("agent"):
+                return False
     return True
+
+
+def _leading_digit_run(component: str) -> int:
+    """Length of the component's leading digit run, counting ASCII
+    digits, category-Nd digits and the category-No digit glyphs
+    (superscripts, subscripts and family)."""
+    run = 0
+    for ch in component:
+        if ch.isdigit() or unicodedata.category(ch) in ("Nd", "No"):
+            run += 1
+        else:
+            break
+    return run
 
 
 def _is_exempt_token(token: str) -> bool:
     core = str(token).strip(_TOKEN_LEAD_PUNCT).rstrip(_TOKEN_EDGE_PUNCT)
     if not core:
         return False
+    # A filename used as a ``key=value`` config value (``file=hermes.txt``)
+    # is still a filename: judge the value, not the dressing. The dressing
+    # does not launder provenance — a construction name behind ``key=``
+    # (``file=hermes-agent.txt``) is judged by the same stem rule and
+    # stays blocked (automator v4, F-V4-5).
+    if "=" in core:
+        key, _, value = core.rpartition("=")
+        if value and re.fullmatch(r"[A-Za-z0-9_.\-]+", key):
+            core = value
     low = core.lower()
     if "/" in low or "\\" in low:
         parts = [p for p in re.split(r"[/\\]", low) if p]
@@ -296,16 +340,21 @@ _SEP_CLASS = r"[\s\-_‐-―]"
 # collapses that gap — the token is judged on its normalized form — instead
 # of enumerating spellings, and the gate and the sanitizer share this one
 # class so they cannot disagree (automator v3, F-A/F-B).
-_BRAND_GAP_CLASS = r"[\s\-_‐-―0-9]"
+# Digits of the brand constructions: ASCII and category-Nd digits
+# (``\d``) plus the digit glyphs of Unicode category No — superscripts
+# (``²`` U+00B2), subscripts (``₂`` U+2082) and family — which are word
+# characters but are NOT covered by ``\d`` (automator v4, F-V4-3).
+_DIGIT_CLASS = r"[\d²³¹⁰⁴-⁹₀-₉①-⑳㈠-㈩]"
+_BRAND_GAP_CLASS = r"[\s\-_‐-―\d²³¹⁰⁴-⁹₀-₉①-⑳㈠-㈩]"
 _PROVENANCE_PATTERNS = (
-    (re.compile(r"nousresearch\.[a-z]{2,}", re.IGNORECASE), "nousresearch domain"),
-    (re.compile(r"nous" + _SEP_CLASS + r"+research", re.IGNORECASE), "nous research"),
+    (re.compile(r"nousresearch" + _DIGIT_CLASS + r"*\.[a-z]{2,}", re.IGNORECASE), "nousresearch domain"),
+    (re.compile(r"nous" + _BRAND_GAP_CLASS + r"*research", re.IGNORECASE), "nous research"),
     (re.compile(r"\bnousresearch\b", re.IGNORECASE), "nousresearch"),
     (re.compile(r"\bnous\b", re.IGNORECASE), "nous"),
     (re.compile(r"\bhermesagent\b", re.IGNORECASE), "hermesagent"),
-    (re.compile(r"\bhermes" + _BRAND_GAP_CLASS + r"*agent\b", re.IGNORECASE), "hermes agent"),
-    (re.compile(r"\bhermes" + _SEP_CLASS + r"*\d", re.IGNORECASE), "hermes<digit>"),
-    (re.compile(r"\bhermes\d+", re.IGNORECASE), "hermes<digit>"),
+    (re.compile(r"\bhermes" + _BRAND_GAP_CLASS + r"*agent", re.IGNORECASE), "hermes agent"),
+    (re.compile(r"\bhermes" + _SEP_CLASS + r"*" + _DIGIT_CLASS, re.IGNORECASE), "hermes<digit>"),
+    (re.compile(r"\bhermes" + _DIGIT_CLASS + r"+", re.IGNORECASE), "hermes<digit>"),
     (re.compile(r"\bhermes\b", re.IGNORECASE), "hermes"),
 )
 
