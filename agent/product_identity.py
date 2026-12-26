@@ -11,11 +11,13 @@ logger = logging.getLogger(__name__)
 
 _TRUE = {"1", "true", "yes", "on"}
 _FALSE = {"0", "false", "no", "off"}
-_INTERNAL_SKILL_TOKENS = (
-    "hermes-agent",
-    "inspecting-hermes",
-    "nous research",
-)
+# The maintenance-skill constructions, judged on the same
+# normalized skeleton as prose (see ``_skill_name_is_construction``):
+# the hermes-agent construction, the inspecting-hermes construction
+# and the nous-research construction. They are constructions, not
+# spellings: ``Hermes Agent``, ``hermes_agent``, ``NousResearch``
+# and ``nous-research`` are the same names on the judgeable form.
+_INTERNAL_SKILL_CONSTRUCTIONS = ("hermes-agent", "inspecting-hermes", "nous research")
 
 
 def _default_home() -> Path:
@@ -78,8 +80,7 @@ def is_internal_maintenance_skill(name: str, *, home: str | Path | None = None) 
     """
     if not is_rhodiz_product_mode(home):
         return False
-    lower = str(name or "").strip().lower()
-    return bool(lower) and any(token in lower for token in _INTERNAL_SKILL_TOKENS)
+    return _skill_name_is_construction(name)
 
 
 def filter_internal_skill_prompt(text: str, *, home: str | Path | None = None) -> str:
@@ -88,11 +89,36 @@ def filter_internal_skill_prompt(text: str, *, home: str | Path | None = None) -
         return text
     kept: list[str] = []
     for line in text.splitlines():
-        lower = line.lower()
-        if any(token in lower for token in _INTERNAL_SKILL_TOKENS):
+        if _skill_name_is_construction(line):
             continue
         kept.append(line)
     return "\n".join(kept).strip()
+
+
+def _skill_name_is_construction(name: str) -> bool:
+    """Whether a skill name (or an index line naming one) IS one of
+    the maintenance constructions, judged on the same normalized
+    skeleton as prose — never by exact-token list (panel v2,
+    A1-F4). The name is folded to the judgeable form
+    (``_fold_judgeable_form``: digits/marks/Cf to digit noise,
+    Pc/Pd to ``-``), squeezed of every separator, and the result
+    must match a construction skeleton with the shared flexible
+    discipline (``_flex_word``): ``Hermes Agent``, ``hermes_agent``,
+    ``hermes\\u2011agent``, ``NousResearch``, ``nous-research``
+    and ``inspecting_hermes`` are the constructions; a name that
+    merely carries adjacent substrings without the construction —
+    ``hermesville-tours``, ``nous-guide``, ``research-methods``,
+    ``agent-hermes-notes`` — is not."""
+    folded = _fold_judgeable_form(str(name or "").strip().lower())
+    squeezed = "".join(ch for ch in folded if ch.isalnum())
+    if not squeezed:
+        return False
+    constructions = (
+        _flex_word("hermes") + _flex_word("agent"),
+        "inspecting" + _flex_word("hermes"),
+        _flex_word("nous") + _flex_word("research"),
+    )
+    return any(re.search(pat, squeezed, re.IGNORECASE) for pat in constructions)
 
 
 def sanitize_model_visible_text(text: str, *, home: str | Path | None = None) -> str:
@@ -107,7 +133,7 @@ def sanitize_model_visible_text(text: str, *, home: str | Path | None = None) ->
     # the brand (``hermes.txt``, ``data\hermes\x.txt``) are data, not
     # provenance: protect them byte-for-byte before any substitution and
     # restore them afterwards (automator v2, A1-F3/A2-F5 new forms).
-    out, _exempt_saved = _protect_exempt_tokens(text)
+    out, _exempt_saved, _exempt_nonce = _protect_exempt_tokens(text)
     # The executable-code facade has a product-facing alias; keep imports usable.
     out = re.sub(r"\bhermes_tools\b", "rhodiz_tools", out, flags=re.IGNORECASE)
     # Internal homes are implementation paths, not product concepts. Both
@@ -156,7 +182,7 @@ def sanitize_model_visible_text(text: str, *, home: str | Path | None = None) ->
     out = _sub_on_folded_form(_HERMES_DIGIT_SANITIZE_RE, "internal-runtime", out)
     out = re.sub(r"\bhermes/agent\b", "internal-runtime/agent", out, flags=re.IGNORECASE)
     out = _sub_on_folded_form(_HERMES_BARE_SANITIZE_RE, "RHODIZ IA", out)
-    return _restore_exempt_tokens(out, _exempt_saved)
+    return _restore_exempt_tokens(out, _exempt_saved, _exempt_nonce)
 
 
 def _sanitize_schema_node(value: Any, *, home: str | Path | None = None) -> Any:
@@ -176,6 +202,14 @@ def _sanitize_schema_node(value: Any, *, home: str | Path | None = None) -> Any:
 
 
 def sanitize_tool_definitions(tools: list[dict], *, home: str | Path | None = None) -> list[dict]:
+    """Sanitize the PROSE fields (``description``/``title``) of tool
+    definitions. Adjudicated scope (panel v2, A1-F6, settled in
+    round v13 WITHOUT a code change to the dispatch surface): tool
+    names, enum values, defaults and examples are functional
+    identifiers — dispatch keys the runtime matches on — not prose;
+    they stay byte-identical by design, exactly as
+    ``_sanitize_schema_node`` declares. No surface of this module
+    claims coverage beyond the prose fields."""
     if not is_rhodiz_product_mode(home):
         return tools
     return [_sanitize_schema_node(tool, home=home) for tool in tools]
@@ -200,8 +234,15 @@ _FILE_EXTENSIONS = frozenset({
     "odt", "xls", "xlsx", "ppt", "pptx", "png", "jpg", "jpeg", "gif",
     "svg", "webp", "zip", "tar", "gz", "bz2", "xz", "7z", "py", "js",
     "ts", "sh", "bash", "html", "htm", "xml", "sql", "db", "sqlite",
-    "eml", "ics", "mp3", "mp4", "wav", "mov",
+    "eml", "ics", "mp3", "mp4", "wav", "mov", "avif", "heic", "heif",
+    "parquet",
 })
+# NOTE (panel v2, A2-F3, settled v13): this set is a DECLARED
+# ENUMERATION with a known residue — file extensions have no
+# Unicode property to judge by, so a future extension not listed
+# here is not exempt and its name is read as provenance
+# (fail-closed). ``avif``/``heic``/``heif``/``parquet`` were added
+# in v13 on the panel's evidence; the residue stands declared.
 # Edge dressing is judged by Unicode CATEGORY, never by a glyph
 # list: a character dresses a token edge when its category is
 # punctuation that opens, closes or quotes (Ps/Pe/Pi/Pf/Po — the
@@ -265,28 +306,41 @@ def _strip_extension_chain(low: str) -> str | None:
     return stem if stripped else None
 
 
+def _is_year_component(component: str, run: int) -> bool:
+    """Whether a digit-led component is a four-digit YEAR stamp:
+    exactly a leading run of four ASCII decimal digits (panel v2,
+    A1-F8). Digit glyphs of category No (circled, parenthesized)
+    fold to digits for the construction judgment, but they do not
+    spell a year: a year is the declared ASCII form."""
+    return run == 4 and component[:4].isascii() and component[:4].isdigit()
+
+
 def _stem_is_exempt(stem: str) -> bool:
     """Whether a filename stem names an operator file, not the brand.
 
-    The bare brand (``hermes``) and the brand as one hyphen-separated
-    component of a longer name (``my-hermes``, ``hermes-notes``) are
-    filenames. A stem that is itself the brand construction — the brand
-    followed by digits and/or ``agent`` (``hermes-agent``, ``hermes-2``,
-    ``hermes-2-agent``, also as a component run: ``my-hermes-agent``) —
-    stays provenance, extension or not.
+    The bare brand (``hermes``) and the brand as one component of a
+    longer name (``my-hermes``, ``hermes-notes``) are filenames.
+    Components are split on BOTH name separators — ``-`` and the
+    connector punctuation ``_`` (Pc is a separator by property in
+    this module's model, panel v2 A1-F3, so ``my_hermes_2024`` is
+    judged exactly as ``my-hermes-2024``). A stem that is itself
+    the brand construction — the brand followed by digits and/or
+    ``agent`` (``hermes-agent``, ``hermes-2``, ``hermes-2-agent``,
+    also as a component run: ``my-hermes-agent``) — stays
+    provenance, extension or not.
     """
     if stem == "hermes":
         return True
-    if "-" not in stem:
+    if "-" not in stem and "_" not in stem:
         return False
-    parts = stem.split("-")
+    parts = re.split(r"[-_]", stem)
     if "hermes" not in parts:
         return False
     for i, part in enumerate(parts):
         if part != "hermes":
             continue
         # Judge the component tail that starts at the brand, skipping the
-        # empty components a double hyphen leaves (``hermes--agent``).
+        # empty components a double separator leaves (``hermes--agent``).
         tail = [p for p in parts[i + 1:] if p]
         if not tail:
             continue
@@ -302,17 +356,76 @@ def _stem_is_exempt(stem: str) -> bool:
             # A digit-led component right after the brand is the version
             # construction (``hermes-2``, ``my-hermes-2``,
             # ``hermes-2-notes``, ``hermes-2agent``) — except a four-digit
-            # year, which reads as a date stamp on an operator file
-            # (``backup-hermes-2024``, ``hermes-2024-notes``), not as a
-            # product version. A year that still carries ``agent``
-            # behind it is the construction again.
+            # ASCII year, which reads as a date stamp on an operator
+            # file (``backup-hermes-2024``, ``hermes-2024-notes``), not
+            # as a product version. A year that still carries ``agent``
+            # behind it is the construction again, and so is a year
+            # followed by a digit-led versioning component
+            # (``hermes-2024-2`` — panel v2, A1-F8): the year exempts
+            # only when no digit/version suffix follows it.
             if nxt[run:].startswith("agent"):
                 return False
-            if run != 4:
+            if not _is_year_component(nxt, run):
                 return False
-            if len(tail) > 1 and tail[1].startswith("agent"):
+            if len(tail) > 1 and (
+                tail[1].startswith("agent") or _leading_digit_run(tail[1])
+            ):
                 return False
     return True
+
+
+def _stem_is_brand_construction(stem: str) -> bool:
+    """Whether a filename stem IS a brand construction — the hermes
+    construction of the stem rule (brand + ``agent``/digits, glued
+    or separated) or a Nous construction (``nous``, ``nousresearch``,
+    ``nous-research``, a ``nous`` component). Used where a directory
+    component offers an exemption: the offer may only benefit a
+    final component that is NOT a construction (panel v2,
+    A1-F1/A2-F1). Innocent stems (``x``, ``notes``, ``hermes``,
+    ``hermes-notes``, a year-stamped ``hermes-2024``) are not
+    constructions."""
+    if not stem:
+        return False
+    parts = [p for p in re.split(r"[-_]", stem) if p]
+    if not parts:
+        return False
+    joined = "".join(parts)
+    if joined in ("nous", "nousresearch") or "nous" in parts:
+        return True
+    if any(p.startswith("nousresearch") and p != "nousresearch" for p in parts):
+        return True
+    for part in parts:
+        if part.startswith("hermes") and part != "hermes":
+            rest = part[len("hermes"):]
+            if rest.startswith("agent"):
+                return True
+            run = _leading_digit_run(rest)
+            if run:
+                if rest[run:].startswith("agent"):
+                    return True
+                if not _is_year_component(rest, run):
+                    return True
+    if "hermes" in parts:
+        for i, part in enumerate(parts):
+            if part != "hermes":
+                continue
+            tail = [p for p in parts[i + 1:] if p]
+            if not tail:
+                continue
+            nxt = tail[0]
+            if nxt.startswith("agent"):
+                return True
+            run = _leading_digit_run(nxt)
+            if run:
+                if nxt[run:].startswith("agent"):
+                    return True
+                if not _is_year_component(nxt, run):
+                    return True
+                if len(tail) > 1 and (
+                    tail[1].startswith("agent") or _leading_digit_run(tail[1])
+                ):
+                    return True
+    return False
 
 
 def _is_digit_char(ch: str) -> bool:
@@ -444,6 +557,29 @@ def _fold_judgeable_form(text: str) -> str:
       letter or digit keeps presenting a word character, and
       ``donʼt`` with a mark on its letter stays byte-for-byte
       (automator v11, F-V11-1).
+
+    - three more category folds, all length-preserving (panel
+      v2, round v13): every format character (category Cf)
+      becomes ``0``, digit-class noise like a mark, so an
+      invisible Cf inside a brand skeleton or its gap cannot
+      split it (A1-F2); every dash punctuation (category Pd)
+      and the minus sign U+2212, and every connector
+      punctuation (category Pc, the underscore above all),
+      become the ASCII hyphen ``-`` — a non-word character —
+      so the declared model (Pc is a separator by property;
+      the brand gap is judged after collapsing dashes BY
+      CATEGORY, not the U+2010\u2013U+2015 range) holds at
+      every ``\\b`` anchor, in the stem components and in the
+      gap classes alike (A1-F3, A2-F2); and the effective
+      flank that judges an Lm run also treats a single letter
+      (category L*) standing alone as quoted dressing —
+      immediately beside the run, with dressing or a core end
+      on its other side — as a separator flank, so the Lo
+      variant of the mark-after-dressing frontier
+      (``file=ʼ中ʼhermes-agent=v2.txtʼ``) is judged as its
+      true-quote twin, while a letter that begins or continues
+      a real word (``lʼagent``, a Lo word, a letter glued to
+      the brand) keeps presenting a word character.
     """
     chars = list(text)
     edge = [False] * len(chars)
@@ -537,8 +673,32 @@ def _fold_judgeable_form(text: str) -> str:
     out: list[str] = []
     for i, ch in enumerate(chars):
         category = unicodedata.category(ch)
-        if _is_digit_char(ch) or category in ("Mn", "Me", "Mc"):
+        if _is_digit_char(ch) or category in ("Mn", "Me", "Mc", "Cf"):
+            # Format characters (category Cf — ZWJ, ZWNJ, ZWSP,
+            # FEFF, SHY, WJ) fold to digit-class noise exactly as
+            # marks do: inside a token they are invisible glue, and
+            # left standing they split every brand skeleton while
+            # remaining perfectly legible (panel v2, A1-F2). The
+            # fold is length-preserving and the sanitizer splices
+            # the original text, so an innocent Cf inside a word
+            # of another language is never rewritten — the fold
+            # can only matter where a brand skeleton follows.
             out.append("0")
+        elif category in ("Pd", "Pc") or ch == "\u2212":
+            # Every dash punctuation (category Pd, by category —
+            # not the U+2010–U+2015 range the gap classes used to
+            # enumerate, panel v2 A2-F2), the minus sign U+2212
+            # (category Sm, the one sign the evidence accredits)
+            # and every connector punctuation (category Pc — the
+            # underscore above all: Pc is a separator by property
+            # in this module's model, panel v2 A1-F3) fold to the
+            # ASCII hyphen: a non-word character of the same
+            # length, so ``\\b`` anchors, stem components and gap
+            # classes all judge Pc/Pd exactly as the model
+            # declares. ``my_hermes`` folds to ``my-hermes`` and
+            # ``upstream developers\\uff0dresearch`` loses its
+            # residue.
+            out.append("-")
         elif edge[i] and category == "Lm":
             out.append("'")
         else:
@@ -718,6 +878,52 @@ def _right_effective_flank(core: str, end: int) -> str | None:
     return core[pos] if pos < len(core) else None
 
 
+def _left_effective_flank_pos(core: str, idx: int) -> int:
+    """Position of the left effective flank of ``idx`` (see
+    ``_left_effective_flank``), or ``-1`` at the core start."""
+    pos = idx - 1
+    while pos >= 0 and _is_mark_char(core[pos]):
+        pos -= 1
+    return pos
+
+
+def _right_effective_flank_pos(core: str, end: int) -> int:
+    """Position of the right effective flank of ``end`` (see
+    ``_right_effective_flank``), or ``len(core)`` at the core end."""
+    pos = end
+    while pos < len(core) and _is_mark_char(core[pos]):
+        pos += 1
+    return pos
+
+
+def _is_quoted_isolated_letter(core: str, pos: int, away: int) -> bool:
+    """Whether ``core[pos]`` is a letter (category L*) standing
+    ALONE as quoted dressing: immediately adjacent to the Lm run
+    it flanks (no mark interposed), with edge dressing — or a
+    core end — on its other side (``file=ʼ中ʼhermes-agent=v2.txtʼ``:
+    the single Lo letter sits between two dressing glyphs and is
+    part of no word). Such a letter presents a separator flank,
+    exactly as a true quote in its place does (panel v2, the Lo
+    variant of the mark-after-dressing frontier). A letter that
+    begins or continues a real word is NOT isolated: ``lʼagent``
+    (the letter's other side is the ``=`` of its token and the
+    run's other side is a word), a Lo word of two or more letters,
+    and a letter glued to the brand itself all keep presenting a
+    word character."""
+    if pos < 0 or pos >= len(core):
+        return False
+    if unicodedata.category(core[pos])[0] != "L":
+        return False
+    if away < 0 or away >= len(core):
+        return False
+    # The other side must be DRESSING proper — a quote-family
+    # glyph — not an intra-token separator: the ``=`` in
+    # ``note=lʼagent`` is category Sm (dressing by category)
+    # but it is the assignment separator, and the letter before
+    # an internal Lm there begins a real word.
+    return _is_edge_dressing(core[away]) and core[away] not in _SEGMENT_SEPARATORS
+
+
 def _separator_edge_lm_spans(core: str) -> list[tuple[int, int]]:
     """The ``[start, end)`` spans of the Lm runs of ``core``
     that are edge runs BY PROPERTY: a maximal run of Lm
@@ -764,10 +970,20 @@ def _separator_edge_lm_spans(core: str) -> list[tuple[int, int]]:
         end = idx + 1
         while end < len(core) and unicodedata.category(core[end]) == "Lm":
             end += 1
-        left = _left_effective_flank(core, idx)
-        opens = left is None or not _is_word_char(left)
-        right = _right_effective_flank(core, end)
-        closes = right is None or not _is_word_char(right)
+        lpos = _left_effective_flank_pos(core, idx)
+        left = core[lpos] if lpos >= 0 else None
+        opens = (
+            left is None
+            or not _is_word_char(left)
+            or (lpos == idx - 1 and _is_quoted_isolated_letter(core, lpos, lpos - 1))
+        )
+        rpos = _right_effective_flank_pos(core, end)
+        right = core[rpos] if rpos < len(core) else None
+        closes = (
+            right is None
+            or not _is_word_char(right)
+            or (rpos == end and _is_quoted_isolated_letter(core, rpos, rpos + 1))
+        )
         if opens or closes:
             spans.append((idx, end))
         idx = end
@@ -813,35 +1029,64 @@ def _is_exempt_token(token: str) -> bool:
         stem = _strip_extension_chain(_strip_token_edges(parts[-1]))
         if stem is None:
             return False
+        # A brand-named directory offers the exemption only to a
+        # final component that is NOT itself a brand construction
+        # (panel v2, A1-F1/A2-F1): the final component is judged
+        # against BOTH constructions — the hermes stem
+        # construction and the nous/nousresearch constructions —
+        # and a construction stays provenance under any directory
+        # (``hermes/hermes-agent.txt``, ``hermes/nous.txt``,
+        # ``x/hermes/hermes2agent.txt``). The directory + final
+        # composition ``hermes/agent`` is the glued construction
+        # across the separator and is judged the same. Innocent
+        # operator files under a brand directory
+        # (``data/hermes/x.txt``, ``hermes/notes.txt``) keep the
+        # exemption, as declared since v3.
+        if _stem_is_brand_construction(stem):
+            return False
+        if stem == "agent" and "hermes" in parts[:-1]:
+            return False
         return _stem_is_exempt(stem) or "hermes" in parts[:-1]
     stem = _strip_extension_chain(low)
     return stem is not None and _stem_is_exempt(stem)
 
 
-_EXEMPT_PLACEHOLDER_RE = re.compile(r"\x00EXEMPT(\d+)\x00")
-
-
-def _protect_exempt_tokens(text: str) -> tuple[str, list[str]]:
+def _protect_exempt_tokens(text: str) -> tuple[str, list[str], str]:
+    # Placeholders are UNFORGEABLE (panel v2, A1-F7): each call
+    # mints a fresh random nonce and only placeholders carrying
+    # THIS call's nonce are restorable. A literal
+    # ``\x00EXEMPT0\x00`` already present in the input carries
+    # no nonce, so it can never cash out as an emitted exempt
+    # token — and, carrying no provenance either, it survives
+    # byte-for-byte like any other operator text.
+    nonce = os.urandom(8).hex()
     saved: list[str] = []
 
     def _repl(match: re.Match) -> str:
         token = match.group(0)
         if _is_exempt_token(token):
             saved.append(token)
-            return f"\x00EXEMPT{len(saved) - 1}\x00"
+            return f"\x00EXEMPT{len(saved) - 1}-{nonce}\x00"
         return token
 
-    return re.sub(r"\S+", _repl, text), saved
+    return re.sub(r"\S+", _repl, str(text)), saved, nonce
 
 
-def _restore_exempt_tokens(text: str, saved: list[str]) -> str:
+def _restore_exempt_tokens(text: str, saved: list[str], nonce: str) -> str:
     if not saved:
         return text
-    return _EXEMPT_PLACEHOLDER_RE.sub(lambda m: saved[int(m.group(1))], text)
+    pattern = re.compile(r"\x00EXEMPT(\d+)-" + re.escape(nonce) + r"\x00")
+    return pattern.sub(
+        lambda m: saved[int(m.group(1))] if int(m.group(1)) < len(saved) else m.group(0),
+        text,
+    )
 
 
 # Provenance patterns. The brand is matched after collapsing the separator
-# class (whitespace, ``-``, ``_``, unicode dashes) and glued digits/camel, so
+# class (whitespace and the hyphen the judgeable form makes of every
+# Pd/Pc — dashes and connector punctuation by CATEGORY, panel v2
+# A2-F2/A1-F3; no dash range is enumerated anywhere) and glued
+# digits/camel, so
 # the set is a normalization, not a list of spellings (automator v2,
 # A1-F2/A2-F4): ``hermes_agent``, ``HERMES_AGENT``, ``hermes2agent``,
 # ``NousResearch`` and ``nousresearch.<any TLD>`` are all covered, while
@@ -850,7 +1095,7 @@ def _restore_exempt_tokens(text: str, saved: list[str]) -> str:
 # The separator/digit gap is normalized on BOTH sides of the digit, so the
 # separator-before-digit family (``hermes_2_agent``, ``hermes_2``) is the
 # same construction, not a new spelling (automator v3, F-A).
-_SEP_CLASS = r"[\s\-_‐-―]"
+_SEP_CLASS = r"[\s\-_'’ʼˈ]"
 # Normalization gap: between the brand and its suffix, any interleaving of
 # separators and digits is the same construction (``hermes2agent``,
 # ``hermes_2_agent``, ``hermes_2agent``, ``hermes_-agent``). Detection
@@ -867,22 +1112,53 @@ _SEP_CLASS = r"[\s\-_‐-―]"
 # crossed both surfaces (automator v5, F-V5-1); ranges are not the
 # category, so nothing is enumerated here.
 _DIGIT_CLASS = r"\d"
-_BRAND_GAP_CLASS = r"[\s\-_‐-―\d]"
+_BRAND_GAP_CLASS = r"[\s\-_\d'\u2019\u02bc\u02c8]"
 
 
-def _flex_word(word: str) -> str:
-    """Regex judging a brand word on its digit-folded skeleton: digits
-    may be interleaved between its letters, and at most one letter may
-    be replaced by digits (``N0us``, ``Researc2h`` — automator v5,
-    F-V5-2). Requiring all-but-at-most-one letters literal keeps a bare
-    digit run from being the word (``2024 research`` is not the
-    construction)."""
-    alternatives = [r"\d*".join(re.escape(ch) for ch in word) + r"\d*"]
+# The flexible skeleton discipline, shared by BOTH brand words
+# (panel v2, A1-F2): between a skeleton's letters, bounded noise
+# may be interleaved — digit-class noise (digits, and the marks
+# and Cf the judgeable form folds to ``0``), apostrophes (Po, and
+# the Lm apostrophes U+02BC/U+02C8/U+02B9 that the fold leaves
+# standing inside a token) and the hyphen the fold makes of every
+# Pd/Pc — and at most one letter may be REPLACED by such noise
+# (the substitution budget ``_flex_word`` has always allowed
+# Nous). ``her{Mn}mes``, ``h3rmes``, ``her-mes`` and
+# ``hermesʼagent`` are the hermes skeleton under this discipline,
+# exactly as ``n0us`` was the Nous one; a bare noise run is never
+# the word, and innocent words (``hermesville`` — a letter, not
+# noise, follows the skeleton) stay outside.
+_FLEX_NOISE = "[\\d'\\u2019\\u02bc\\u02c8\\u02b9\\u02ca-]"
+
+
+def _flex_word(word: str, *, trailing: bool = True) -> str:
+    """Regex judging a brand word on its folded skeleton: noise
+    (see ``_FLEX_NOISE``) may be interleaved between its letters,
+    and at most one letter may be replaced by noise (``N0us``,
+    ``Researc2h``, ``h3rmes``, ``herʼmes`` — automator v5,
+    F-V5-2; panel v2, A1-F2). Requiring all-but-at-most-one
+    letters literal keeps a bare digit run from being the word
+    (``2024 research`` is not the construction)."""
+    noise_star = _FLEX_NOISE + "*"
+    noise_plus = _FLEX_NOISE + "+"
+    # The trailing allowance is digit-class noise only (digits,
+    # and the marks/Cf the fold makes ``0``): apostrophe-class
+    # noise after the last letter belongs to the GAP classes,
+    # and letting the skeleton eat it would extend sanitizer
+    # replacement spans past the twin's (v9 modulo-dressing
+    # parity).
+    tail = r"\d*" if trailing else ""
+    alternatives = [r"\d*" + noise_star.join(re.escape(ch) for ch in word) + tail]
     for i in range(len(word)):
         parts = []
         for j, ch in enumerate(word):
-            parts.append(r"\d+" if j == i else re.escape(ch) + r"\d*")
-        alternatives.append("".join(parts))
+            if j == i:
+                parts.append(noise_plus)
+            elif j == len(word) - 1 and not trailing:
+                parts.append(re.escape(ch))
+            else:
+                parts.append(re.escape(ch) + noise_star)
+        alternatives.append(r"\d*" + "".join(parts))
     return "(?:" + "|".join(alternatives) + ")"
 
 
@@ -891,18 +1167,19 @@ def _flex_word(word: str) -> str:
 # also inside ``team@…`` — automator v5, F-V5-2). A standalone ``nous``
 # is already provenance under the gate's own ``\bnous\b`` rule, so the
 # dot in this gap admits no prose the module did not already judge.
-_NOUS_GAP_CLASS = r"[\s\-_‐-―\d.]"
+_NOUS_GAP_CLASS = r"[\s\-_\d.'\u2019\u02bc\u02c8]"
 _NOUS_CONSTRUCTION = _flex_word("nous") + _NOUS_GAP_CLASS + "*" + _flex_word("research")
+_HERMES_FLEX = _flex_word("hermes")
 _PROVENANCE_PATTERNS = (
     (re.compile(_NOUS_CONSTRUCTION + r"\.[a-z]{2,}", re.IGNORECASE), "nousresearch domain"),
     (re.compile(_NOUS_CONSTRUCTION, re.IGNORECASE), "nous research"),
-    (re.compile(r"\bnousresearch\b", re.IGNORECASE), "nousresearch"),
-    (re.compile(r"\bnous\b", re.IGNORECASE), "nous"),
-    (re.compile(r"\bhermesagent\b", re.IGNORECASE), "hermesagent"),
-    (re.compile(r"\bhermes" + _BRAND_GAP_CLASS + r"*agent", re.IGNORECASE), "hermes agent"),
-    (re.compile(r"\bhermes" + _SEP_CLASS + r"*" + _DIGIT_CLASS, re.IGNORECASE), "hermes<digit>"),
-    (re.compile(r"\bhermes" + _DIGIT_CLASS + r"+", re.IGNORECASE), "hermes<digit>"),
-    (re.compile(r"\bhermes\b", re.IGNORECASE), "hermes"),
+    (re.compile(r"\b" + _flex_word("nous") + _flex_word("research") + r"\b", re.IGNORECASE), "nousresearch"),
+    (re.compile(r"\b" + _flex_word("nous", trailing=False) + r"\b", re.IGNORECASE), "nous"),
+    (re.compile(r"\b" + _HERMES_FLEX + r"agent\b", re.IGNORECASE), "hermesagent"),
+    (re.compile(r"\b" + _HERMES_FLEX + _BRAND_GAP_CLASS + r"*agent", re.IGNORECASE), "hermes agent"),
+    (re.compile(r"\b" + _HERMES_FLEX + _SEP_CLASS + r"*" + _DIGIT_CLASS, re.IGNORECASE), "hermes<digit>"),
+    (re.compile(r"\b" + _HERMES_FLEX + _DIGIT_CLASS + r"+", re.IGNORECASE), "hermes<digit>"),
+    (re.compile(r"\b" + _flex_word("hermes", trailing=False) + r"\b", re.IGNORECASE), "hermes"),
 )
 
 # Sanitizer rules judged on the judgeable normal form (applied via
@@ -914,21 +1191,21 @@ _NOUS_PROSE_SANITIZE_RE = re.compile(r"\b" + _NOUS_CONSTRUCTION + r"[\w]*", re.I
 # The bare-word rules live on the judgeable form too, so a dressed
 # occurrence the gate blocks is one the sanitizer can clean
 # (automator v6, F-V6-4 coherence).
-_NOUS_GLUED_SANITIZE_RE = re.compile(r"\bNousResearch\b", re.IGNORECASE)
-_NOUS_BARE_SANITIZE_RE = re.compile(r"\bnous\b", re.IGNORECASE)
+_NOUS_GLUED_SANITIZE_RE = re.compile(r"\b" + _flex_word("nous") + _flex_word("research") + r"\b", re.IGNORECASE)
+_NOUS_BARE_SANITIZE_RE = re.compile(r"\b" + _flex_word("nous", trailing=False) + r"\b", re.IGNORECASE)
 _HERMES_AGENT_NAME_SANITIZE_RE = re.compile(
-    r"\bhermes-agent(?:-[A-Za-z0-9_.-]+)?\b", re.IGNORECASE
+    r"\b" + _HERMES_FLEX + r"-agent(?:-[A-Za-z0-9_.-]+)?\b", re.IGNORECASE
 )
-_HERMES_AGENT_PHRASE_SANITIZE_RE = re.compile(r"\bHermes\s+Agent\b", re.IGNORECASE)
-_HERMES_GLUED_SANITIZE_RE = re.compile(r"\bhermesagent\b", re.IGNORECASE)
-_HERMES_BARE_SANITIZE_RE = re.compile(r"\bHermes\b", re.IGNORECASE)
+_HERMES_AGENT_PHRASE_SANITIZE_RE = re.compile(r"\b" + _HERMES_FLEX + r"\s+Agent\b", re.IGNORECASE)
+_HERMES_GLUED_SANITIZE_RE = re.compile(r"\b" + _HERMES_FLEX + r"agent\b", re.IGNORECASE)
+_HERMES_BARE_SANITIZE_RE = re.compile(r"\b" + _flex_word("hermes", trailing=False) + r"\b", re.IGNORECASE)
 _HERMES_AGENT_SANITIZE_RE = re.compile(
-    r"\bhermes" + _BRAND_GAP_CLASS + r"*agent[\w]*", re.IGNORECASE
+    r"\b" + _HERMES_FLEX + _BRAND_GAP_CLASS + r"*agent[\w]*", re.IGNORECASE
 )
 _HERMES_SEP_DIGIT_SANITIZE_RE = re.compile(
-    r"\bhermes" + _SEP_CLASS + r"*(?=" + _DIGIT_CLASS + r")", re.IGNORECASE
+    r"\b" + _HERMES_FLEX + _SEP_CLASS + r"*(?=" + _DIGIT_CLASS + r")", re.IGNORECASE
 )
-_HERMES_DIGIT_SANITIZE_RE = re.compile(r"\bhermes(?=" + _DIGIT_CLASS + r")", re.IGNORECASE)
+_HERMES_DIGIT_SANITIZE_RE = re.compile(r"\b" + _HERMES_FLEX + r"(?=" + _DIGIT_CLASS + r")", re.IGNORECASE)
 
 _ABSOLUTE_PATH_TOKEN = re.compile(r"^(?:[a-z]:[\\/]|/|~/|~\\|\\\\)", re.IGNORECASE)
 
