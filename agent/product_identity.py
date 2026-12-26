@@ -426,6 +426,24 @@ def _fold_judgeable_form(text: str) -> str:
       follows, so times (``12:30:45``), dates, full URLs,
       POSIX and Windows paths and prose lists stay untouched
       (automator v10-bis, F-V10BIS-1).
+
+    - the property flank was still judged one character deep:
+      a combining mark (M*) interposed between a separator and
+      the Lm run — or between the closing run and a separator
+      or a core end, or at the very start of the core — is a
+      word character by category, so the run behind it was
+      judged internal even though the mark's own base is the
+      separator itself, and the dressed form evaded while its
+      twin (separator + the same mark + a true quote) was
+      judged. A mark is not autonomous: it continues the
+      character it dresses, so the flank it presents is that
+      character's — the flank that judges a run is the
+      EFFECTIVE flank, the first non-mark character past the
+      interposed marks, or the core end when they run out. A
+      mark on a separator presents a separator; a mark on a
+      letter or digit keeps presenting a word character, and
+      ``donʼt`` with a mark on its letter stays byte-for-byte
+      (automator v11, F-V11-1).
     """
     chars = list(text)
     edge = [False] * len(chars)
@@ -508,7 +526,11 @@ def _fold_judgeable_form(text: str) -> str:
         # flanked by word characters on both sides — the
         # apostrophe of ``donʼt`` behind any separator too
         # (``x;donʼt``, ``x:donʼt``) — is in no span and is
-        # never folded.
+        # never folded. The flanks are EFFECTIVE: a combining
+        # mark interposed on a side of the run is skipped to
+        # the character it dresses, so a mark on a separator
+        # cannot shield the run, and a mark on a letter cannot
+        # open it either (automator v11, F-V11-1).
         for lm_start, lm_end in _separator_edge_lm_spans(text[i:j + 1]):
             for k in range(i + lm_start, i + lm_end):
                 edge[k] = True
@@ -663,11 +685,44 @@ def _is_word_char(ch: str) -> bool:
     return unicodedata.category(ch)[0] in "LMN"
 
 
+def _is_mark_char(ch: str) -> bool:
+    """Whether ``ch`` is a combining mark (category M*): a
+    character that is never autonomous — it continues the
+    character it dresses (see ``_is_word_char``)."""
+    return unicodedata.category(ch)[0] == "M"
+
+
+def _left_effective_flank(core: str, idx: int) -> str | None:
+    """The character that effectively flanks the left of
+    position ``idx``: the first non-mark character reached by
+    skipping the combining marks interposed immediately before
+    ``idx`` — the marks dress THAT character, so the flank they
+    present is its — or ``None`` when the marks run out at the
+    start of the core (their base is the core end itself)."""
+    pos = idx - 1
+    while pos >= 0 and _is_mark_char(core[pos]):
+        pos -= 1
+    return core[pos] if pos >= 0 else None
+
+
+def _right_effective_flank(core: str, end: int) -> str | None:
+    """The character that effectively flanks the right of
+    position ``end``: the first non-mark character reached by
+    skipping the combining marks interposed immediately after
+    ``end`` — the marks dress the character before them, so
+    looking through them the flank is what follows them — or
+    ``None`` when the marks run out at the end of the core."""
+    pos = end
+    while pos < len(core) and _is_mark_char(core[pos]):
+        pos += 1
+    return core[pos] if pos < len(core) else None
+
+
 def _separator_edge_lm_spans(core: str) -> list[tuple[int, int]]:
     """The ``[start, end)`` spans of the Lm runs of ``core``
     that are edge runs BY PROPERTY: a maximal run of Lm
-    characters is an edge run when either of its flanks
-    touches a separator — a character that is not a word
+    characters is an edge run when either of its EFFECTIVE
+    flanks touches a separator — a character that is not a word
     character (see ``_is_word_char``), whatever it is — or a
     core end. Such a run opens a segment behind that
     separator (``x/ʼhermes-agent.txtʼ``, ``dir/ʼnousʼ``, an
@@ -681,7 +736,25 @@ def _separator_edge_lm_spans(core: str) -> list[tuple[int, int]]:
     behind a separator (``x;donʼt``, ``x:donʼt``) — and is
     never returned. Edge RECOGNITION in the judgeable form
     only, like ``_dressing_led_segments``: the exemption
-    judgment never consumes this."""
+    judgment never consumes this.
+
+    The flank is EFFECTIVE, not immediate: a combining mark
+    interposed on a side of the run is skipped, because a mark
+    continues the character it dresses, so the flank it
+    presents is that character's (the rationale ``_is_word_char``
+    already declares). A mark on a separator — between the
+    separator and an opening run, between a closing run and a
+    separator or a core end, or at the very start of the core,
+    where the mark's base is the core end itself — presents a
+    separator and cannot launder the run into an internal one;
+    a mark on a letter or a digit keeps presenting a word
+    character, so the ``donʼt`` principle is untouched (a mark
+    on the closing run itself, with a letter behind the mark,
+    is internal for the same reason). One shared effective-
+    flank rule (``_left_effective_flank`` /
+    ``_right_effective_flank``) judges every position — opening,
+    closing, core start and core end alike (automator v11,
+    F-V11-1)."""
     spans: list[tuple[int, int]] = []
     idx = 0
     while idx < len(core):
@@ -691,8 +764,10 @@ def _separator_edge_lm_spans(core: str) -> list[tuple[int, int]]:
         end = idx + 1
         while end < len(core) and unicodedata.category(core[end]) == "Lm":
             end += 1
-        opens = idx == 0 or not _is_word_char(core[idx - 1])
-        closes = end == len(core) or not _is_word_char(core[end])
+        left = _left_effective_flank(core, idx)
+        opens = left is None or not _is_word_char(left)
+        right = _right_effective_flank(core, end)
+        closes = right is None or not _is_word_char(right)
         if opens or closes:
             spans.append((idx, end))
         idx = end
