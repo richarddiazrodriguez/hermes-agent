@@ -1164,38 +1164,89 @@ _FLEX_NOISE = "[\\d'\\u2019\\u02bc\\u02c8\\u02b9\\u02ca-]"
 _FLEX_NOISE_NODIGIT = "['\\u2019\\u02bc\\u02c8\\u02b9\\u02ca-]"
 
 
+def _flex_roles(word: str) -> list[tuple[str, ...]]:
+    """The substitution discipline of one skeleton, as role plans:
+    one tuple of per-slot roles (``"lit"`` the letter itself,
+    ``"gen"`` the letter replaced by generic noise, ``"dig"``
+    the letter replaced by a digit) per admitted rendering.
+
+    The ledger is SINGLE (automator v14, F-V14-3): every
+    substitution of any class discounts from the one budget of
+    HALF the skeleton, so the skeleton stays majority-literal,
+    and the generic class additionally keeps its standing cap
+    of ONE (a letter replaced by apostrophe/hyphen noise
+    exhausts at one — two generic substitutions, ``h'rm's``,
+    are a different, innocent spelling, adjudicated in the v14
+    round). The admitted families:
+
+    - the plain word (every slot literal);
+    - exactly one generic substitution — a single DIGIT
+      substitution rides this family too, its noise class
+      including digits (``h3rmes``, ``n0us``);
+    - digit substitutions in any subset of size 2..budget
+      (``h3rm3s``, ``h3rm35``, ``n0u5`` — automator v13,
+      F-V13-1);
+    - MIXED renderings, new in this round: exactly one generic
+      substitution plus digit substitutions, the TOTAL inside
+      the same budget (``h3rm's``, ``h'rm3s``). Before this
+      round the budgets were kept per class and their
+      composition evaded every surface.
+    """
+    n = len(word)
+    budget = n // 2
+    plans: list[tuple[str, ...]] = [("lit",) * n]
+    for i in range(n):
+        roles = ["lit"] * n
+        roles[i] = "gen"
+        plans.append(tuple(roles))
+    for count in range(2, budget + 1):
+        for subs in itertools.combinations(range(n), count):
+            roles = ["lit"] * n
+            for i in subs:
+                roles[i] = "dig"
+            plans.append(tuple(roles))
+    for g in range(n):
+        others = [i for i in range(n) if i != g]
+        for count in range(1, budget):
+            for subs in itertools.combinations(others, count):
+                roles = ["lit"] * n
+                roles[g] = "gen"
+                for i in subs:
+                    roles[i] = "dig"
+                plans.append(tuple(roles))
+    return plans
+
+
+def _flex_slot(letter: str, role: str, *, trailing: bool, last: bool, plain: bool) -> str:
+    """The regex fragment for one skeleton slot under ``role``.
+    A generic substitution is noise-plus; a digit substitution
+    is a digit plus digit-free noise (a dressed leet digit
+    spends no further budget); a literal letter carries
+    trailing interleave noise — except the plain rendering's
+    last letter, which stays bare in both forms, and any last
+    letter in the non-trailing form (see ``_flex_word``)."""
+    if role == "gen":
+        return _FLEX_NOISE + "+"
+    if role == "dig":
+        return r"\d" + _FLEX_NOISE_NODIGIT + "*"
+    if last and (plain or not trailing):
+        return re.escape(letter)
+    return re.escape(letter) + _FLEX_NOISE + "*"
+
+
 def _flex_word(word: str, *, trailing: bool = True) -> str:
     """Regex judging a brand word on its folded skeleton: noise
     (see ``_FLEX_NOISE``) may be interleaved between its letters,
-    and at most one letter may be replaced by noise (``N0us``,
-    ``Researc2h``, ``h3rmes``, ``herʼmes`` — automator v5,
-    F-V5-2; panel v2, A1-F2) — EXCEPT digit-for-letter
-    substitution, which has its own budget of HALF the
-    skeleton (``h3rm3s``, ``h3rm35``, ``n0u5`` — automator v13, F-V13-1; see the budget note in
-    the body). Requiring the skeleton to stay
+    and the skeleton may carry substitutions under the SINGLE
+    ledger of :func:`_flex_roles` — at most one generic
+    substitution (``N0us``, ``Researc2h``, ``h3rmes``,
+    ``herʼmes`` — automator v5, F-V5-2; panel v2, A1-F2),
+    digit substitutions up to half the skeleton (``h3rm3s``,
+    ``h3rm35``, ``n0u5`` — automator v13, F-V13-1), or one
+    generic plus digits inside that same budget (``h3rm's`` —
+    automator v14, F-V14-3). Requiring the skeleton to stay
     majority-literal keeps a bare digit run from being the
     word (``2024 research`` is not the construction)."""
-    noise_star = _FLEX_NOISE + "*"
-    noise_plus = _FLEX_NOISE + "+"
-    # Digit-for-letter substitution has its OWN budget, distinct
-    # from the generic one-substitution budget above (automator
-    # v13, F-V13-1): leet spelling replaces a letter with ONE
-    # digit (``3`` for ``e``, ``0`` for ``o``, ``5`` for ``s``),
-    # and the canonical leet of the brand does it at several
-    # positions at once (``h3rm3s``, ``h3rm35`` — the ``e``
-    # twice plus the ``s`` — ``n0u5``). The digit budget is
-    # HALF the skeleton, rounded down: at least half the
-    # letters always stay literal (hermes admits three digit
-    # substitutions, nous two), so the skeleton stays
-    # majority-literal. The generic budget stays at one, so a
-    # letter replaced by apostrophe/hyphen noise still
-    # exhausts at one. A bare digit run can never be the word
-    # (``2024 research`` would need literal Nous letters it
-    # does not have and stays innocent), and a neighbour word
-    # carrying digits still has to match the majority of the
-    # skeleton's letters, in order, to trip.
-    digit_sub = r"\d" + _FLEX_NOISE_NODIGIT + "*"
-    digit_budget = len(word) // 2
     # The trailing allowance is digit-class noise only (digits,
     # and the marks/Cf the fold makes ``0``): apostrophe-class
     # noise after the last letter belongs to the GAP classes,
@@ -1203,32 +1254,17 @@ def _flex_word(word: str, *, trailing: bool = True) -> str:
     # replacement spans past the twin's (v9 modulo-dressing
     # parity).
     tail = r"\d*" if trailing else ""
-    alternatives = [r"\d*" + noise_star.join(re.escape(ch) for ch in word) + tail]
-    for i in range(len(word)):
+    alternatives = []
+    for roles in _flex_roles(word):
+        plain = all(role == "lit" for role in roles)
         parts = []
-        for j, ch in enumerate(word):
-            if j == i:
-                parts.append(noise_plus)
-            elif j == len(word) - 1 and not trailing:
-                parts.append(re.escape(ch))
-            else:
-                parts.append(re.escape(ch) + noise_star)
-        alternatives.append(r"\d*" + "".join(parts))
-    # Digit-for-letter substitutions, from two up to the digit
-    # budget (the F-V13-1 discipline; one is already covered by
-    # the generic budget above).
-    for count in range(2, digit_budget + 1):
-        for subs in itertools.combinations(range(len(word)), count):
-            parts = []
-            for j, ch in enumerate(word):
-                if j in subs:
-                    parts.append(digit_sub)
-                elif j == len(word) - 1 and not trailing:
-                    parts.append(re.escape(ch))
-                else:
-                    parts.append(re.escape(ch) + noise_star)
-            alternatives.append(r"\d*" + "".join(parts))
+        for j, (ch, role) in enumerate(zip(word, roles)):
+            parts.append(
+                _flex_slot(ch, role, trailing=trailing, last=j == len(word) - 1, plain=plain)
+            )
+        alternatives.append(r"\d*" + "".join(parts) + (tail if plain else ""))
     return "(?:" + "|".join(alternatives) + ")"
+
 
 
 # The Nous construction tolerates, between its two words, the shared
@@ -1236,30 +1272,84 @@ def _flex_word(word: str, *, trailing: bool = True) -> str:
 # also inside ``team@…`` — automator v5, F-V5-2). A standalone ``nous``
 # is already provenance under the gate's own ``\bnous\b`` rule, so the
 # dot in this gap admits no prose the module did not already judge.
-def _split_skeleton_alternatives(word: str) -> list[str]:
-    """Every way to split ``word`` into two or more fragments
-    separated by ONE simple separator (a single whitespace),
-    as regex alternatives over the plain letters: ``her mes``,
-    ``h e r m e s``, ``no us``, ``n o u s``. The split skeleton
-    is the flexible skeleton's limit form — the separator the
-    skills surface already squeezes away — so prose must judge
-    the same composition when the construction suffix follows
-    (automator v13, F-V13-2). Plain letters only: substitution
-    and interleave inside a split fragment are the flex
-    discipline's own forms, judged by the unsplit patterns."""
-    alts = []
+def _split_flex_alternatives(word: str, lowercase_fragment: str | None = None) -> list[str]:
+    """Every split rendering of ``word``: the SAME substitution
+    discipline as the unsplit skeleton (:func:`_flex_roles`,
+    one ledger — automator v14, F-V14-2: before this round the
+    split alternatives were plain letters only, so a
+    substitution inside a fragment crossed the prose whole
+    while skills, which squeezes separators, caught it), with
+    a whitespace boundary admitted between fragments. The
+    split skeleton remains the flexible skeleton's limit form
+    — the separator the skills surface already squeezes away —
+    so prose judges the same composition when the construction
+    suffix follows (automator v13, F-V13-2).
+
+    The boundary itself is a whitespace RUN (``\\s+``), not
+    one simple separator (automator v14, F-V14-1): the gate
+    judges the prose after ``_prose_outside_absolute_paths``,
+    whose split/join collapses every run to one space, so a
+    pattern demanding exactly one ``\\s`` left the sanitizer
+    returning ``her  mes agent`` byte-identical — blocked by
+    the gate, uncleanable, incoherent. The sanitizer consumes
+    the same form the gate judges (the F-V13-3/F-V13-5
+    coherence root, applied to the split family).
+
+    Two boundary disciplines, one per brand doctrine:
+
+    - Without ``lowercase_fragment`` (Hermes): ONE designated
+      first boundary carries the run (``\\s+``); any later
+      boundary is a run-or-nothing (``\\s*``). Every
+      partition of the skeleton is admitted — choosing its
+      first boundary as the designated one renders it — and
+      the admitted set is exactly the non-empty boundary
+      subsets.
+    - With ``lowercase_fragment`` (Nous): every partition is
+      enumerated with a run at EVERY boundary, and the
+      partition whose final fragment is exactly that fragment,
+      with all its slots literal, renders the fragment as one
+      case-pinned solid token (``(?-i:us)``): the case is the
+      only property separating ``no us research`` from ``no US
+      research``, and the pin holds whenever the final fragment
+      is the bare token, whatever substitutions the earlier
+      fragments carry (``n0 us research`` is the construction;
+      ``n0 US research`` stays innocent — the F-V14-2 extension
+      of the F-V13-2 pin).
+    """
     n = len(word)
-    for mask in range(1, 1 << (n - 1)):
-        parts = []
-        frag = word[0]
-        for i in range(1, n):
-            if mask & (1 << (i - 1)):
-                parts.append(re.escape(frag))
-                frag = word[i]
-            else:
-                frag += word[i]
-        parts.append(re.escape(frag))
-        alts.append(r"\s".join(parts))
+    frag_len = len(lowercase_fragment) if lowercase_fragment else 0
+    alts: list[str] = []
+    for roles in _flex_roles(word):
+        rendered = [
+            _flex_slot(ch, role, trailing=True, last=False, plain=False)
+            for ch, role in zip(word, roles)
+        ]
+        if lowercase_fragment is None:
+            for first in range(n - 1):
+                parts = []
+                for idx, part in enumerate(rendered):
+                    if idx:
+                        parts.append(r"\s+" if idx - 1 == first else r"\s*")
+                    parts.append(part)
+                alts.append("".join(parts))
+        else:
+            top = n - frag_len - 1  # boundary index opening the final fragment
+            for mask in range(1, 1 << (n - 1)):
+                pin = (
+                    bool(mask & (1 << top))
+                    and not mask & ~((1 << (top + 1)) - 1)
+                    and all(role == "lit" for role in roles[n - frag_len:])
+                )
+                parts = []
+                for idx, part in enumerate(rendered):
+                    if idx == n - frag_len and pin:
+                        parts.append(r"\s+(?-i:" + re.escape(lowercase_fragment) + ")")
+                        break
+                    if idx:
+                        if mask & (1 << (idx - 1)):
+                            parts.append(r"\s+")
+                    parts.append(part)
+                alts.append("".join(parts))
     return alts
 
 
@@ -1273,17 +1363,11 @@ def _split_construction(word: str, *, lowercase_fragment: str | None = None) -> 
     only property that separates ``no us research`` (the split
     Nous construction) from ``no US research`` (an innocent
     English phrase), so the frontier is drawn there and
-    declared, not swept (automator v13, F-V13-2 hard control)."""
-    suffix = r"\s" + (re.escape(lowercase_fragment) if lowercase_fragment else "")
-    alts = []
-    for alt in _split_skeleton_alternatives(word):
-        if lowercase_fragment is not None and alt.endswith(suffix):
-            # The named fragment stands as the LAST fragment (a
-            # whole token of the split): only its lowercase
-            # spelling is the construction (see the docstring).
-            alt = alt[: -len(suffix)] + r"\s(?-i:" + re.escape(lowercase_fragment) + ")"
-        alts.append(alt)
-    return "(?:" + "|".join(alts) + ")"
+    declared, not swept (automator v13, F-V13-2 hard control;
+    the pin's extension to substituted earlier fragments is
+    automator v14, F-V14-2)."""
+    return "(?:" + "|".join(_split_flex_alternatives(word, lowercase_fragment)) + ")"
+
 
 
 _NOUS_GAP_CLASS = r"[\s\-_\d.'\u2019\u02bc\u02c8]"
@@ -1303,7 +1387,10 @@ _PROVENANCE_PATTERNS = (
     (re.compile(_NOUS_CONSTRUCTION, re.IGNORECASE), "nous research"),
     (re.compile(r"\b" + _flex_word("nous") + _flex_word("research") + r"\b", re.IGNORECASE), "nousresearch"),
     (re.compile(r"\b" + _flex_word("nous", trailing=False) + r"\b", re.IGNORECASE), "nous"),
-    (re.compile(r"\b" + _HERMES_FLEX + r"agent\b", re.IGNORECASE), "hermesagent"),
+    # The glued Hermes construction folds BOTH components, as the Nous
+    # glued twin always did (automator v14, F-V14-4: ``hermesag3nt`` crossed
+    # the prose while ``nousr3search`` was caught).
+    (re.compile(r"\b" + _HERMES_FLEX + _flex_word("agent") + r"\b", re.IGNORECASE), "hermesagent"),
     (re.compile(r"\b" + _HERMES_FLEX + _BRAND_GAP_CLASS + r"*agent", re.IGNORECASE), "hermes agent"),
     (re.compile(r"\b" + _HERMES_FLEX + _SEP_CLASS + r"*" + _DIGIT_CLASS, re.IGNORECASE), "hermes<digit>"),
     (re.compile(r"\b" + _HERMES_FLEX + _DIGIT_CLASS + r"+", re.IGNORECASE), "hermes<digit>"),
@@ -1342,7 +1429,7 @@ _HERMES_AGENT_NAME_SANITIZE_RE = re.compile(
     r"\b" + _HERMES_FLEX + r"-agent(?:-[A-Za-z0-9_.-]+)?\b", re.IGNORECASE
 )
 _HERMES_AGENT_PHRASE_SANITIZE_RE = re.compile(r"\b" + _HERMES_FLEX + r"\s+Agent\b", re.IGNORECASE)
-_HERMES_GLUED_SANITIZE_RE = re.compile(r"\b" + _HERMES_FLEX + r"agent\b", re.IGNORECASE)
+_HERMES_GLUED_SANITIZE_RE = re.compile(r"\b" + _HERMES_FLEX + _flex_word("agent") + r"\b", re.IGNORECASE)
 _HERMES_BARE_SANITIZE_RE = re.compile(r"\b" + _flex_word("hermes", trailing=False) + r"\b", re.IGNORECASE)
 _HERMES_AGENT_SANITIZE_RE = re.compile(
     r"\b" + _HERMES_FLEX + _BRAND_GAP_CLASS + r"*agent[\w]*", re.IGNORECASE
