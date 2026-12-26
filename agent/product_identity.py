@@ -120,9 +120,13 @@ def sanitize_model_visible_text(text: str, *, home: str | Path | None = None) ->
     # URLs/brands are maintenance provenance. RHODIZ should not build a self-concept from them.
     out = re.sub(r"https?://[^\s)\]>]*hermes[^\s)\]>]*", "RHODIZ internal documentation", out, flags=re.IGNORECASE)
     # Bare domains (no scheme) are provenance too, and must not survive as
-    # ``internal-runtime.nousresearch.com`` (panel A1-F2).
-    out = re.sub(r"[^\s)\]>]*nousresearch" + _DIGIT_CLASS + r"*\.[a-z]{2,}[^\s)\]>]*", "RHODIZ internal documentation", out, flags=re.IGNORECASE)
-    out = re.sub(r"\bNous" + _BRAND_GAP_CLASS + r"*Research[\w]*", "upstream developers", out, flags=re.IGNORECASE)
+    # ``internal-runtime.nousresearch.com`` (panel A1-F2). The Nous
+    # construction and the digit-bearing rules are judged on the
+    # digit-folded normal form (see _sub_on_folded_form), so gate and
+    # sanitizer share one category-based notion of digit (automator v5,
+    # F-V5-1/F-V5-2).
+    out = _sub_on_folded_form(_NOUS_DOMAIN_SANITIZE_RE, "RHODIZ internal documentation", out)
+    out = _sub_on_folded_form(_NOUS_PROSE_SANITIZE_RE, "upstream developers", out)
     # Glued camel form (automator v2): ``NousResearch`` with no separator.
     out = re.sub(r"\bNousResearch\b", "upstream developers", out, flags=re.IGNORECASE)
     out = re.sub(r"\bNous\b", "upstream developers", out, flags=re.IGNORECASE)
@@ -138,13 +142,13 @@ def sanitize_model_visible_text(text: str, *, home: str | Path | None = None) ->
     # of the brand, never filenames (the underscore/digit makes a word
     # character run, so the plain ``\bhermes\b`` rules below cannot see
     # them).
-    out = re.sub(r"\bhermes" + _BRAND_GAP_CLASS + r"*agent[\w]*", "internal-runtime", out, flags=re.IGNORECASE)
+    out = _sub_on_folded_form(_HERMES_AGENT_SANITIZE_RE, "internal-runtime", out)
     # Separator before a bare digit (``hermes_2``, ``hermes__2024``): the
     # same normalized construction without the ``agent`` suffix.
-    out = re.sub(r"\bhermes" + _SEP_CLASS + r"*(?=" + _DIGIT_CLASS + r")", "internal-runtime", out, flags=re.IGNORECASE)
+    out = _sub_on_folded_form(_HERMES_SEP_DIGIT_SANITIZE_RE, "internal-runtime", out)
     # Glued forms (panel A2-F4): ``hermesagent``, ``hermes2``, ``hermes/agent``.
     out = re.sub(r"\bhermesagent\b", "internal-runtime", out, flags=re.IGNORECASE)
-    out = re.sub(r"\bhermes(?=" + _DIGIT_CLASS + r")", "internal-runtime", out, flags=re.IGNORECASE)
+    out = _sub_on_folded_form(_HERMES_DIGIT_SANITIZE_RE, "internal-runtime", out)
     out = re.sub(r"\bhermes/agent\b", "internal-runtime/agent", out, flags=re.IGNORECASE)
     out = re.sub(r"\bHermes\b", "RHODIZ IA", out, flags=re.IGNORECASE)
     return _restore_exempt_tokens(out, _exempt_saved)
@@ -193,8 +197,13 @@ _FILE_EXTENSIONS = frozenset({
     "ts", "sh", "bash", "html", "htm", "xml", "sql", "db", "sqlite",
     "eml", "ics", "mp3", "mp4", "wav", "mov",
 })
-_TOKEN_EDGE_PUNCT = ".,;:!?)]}>\"'`"
-_TOKEN_LEAD_PUNCT = "([{\"'<`"
+# Typographic quotes («» ‹› ‘’ ‚ “” „ ′″) dress a token exactly as the
+# straight quotes and the backtick do — they are the habitual citation
+# outside markdown — so the exempt-token notion strips them at both
+# edges too (automator v5, F-V5-3).
+_TOKEN_QUOTES = "\"'`«»‹›‘’‚“”„′″"
+_TOKEN_EDGE_PUNCT = ".,;:!?)]}>" + _TOKEN_QUOTES
+_TOKEN_LEAD_PUNCT = "([{\"<" + _TOKEN_QUOTES
 
 
 def _strip_extension_chain(low: str) -> str | None:
@@ -262,13 +271,56 @@ def _stem_is_exempt(stem: str) -> bool:
     return True
 
 
+def _is_digit_char(ch: str) -> bool:
+    """Whether ``ch`` is a digit, judged by Unicode category: category
+    Nd or No, the criterion ``_leading_digit_run`` has always used.
+    ``str.isdigit`` alone misses the category-No glyphs that are not
+    decimal digits (fractions such as ``¼`` U+00BC, ``↉`` U+2189), and
+    a regex character class can only enumerate ranges — every unlisted
+    subfamily of the category (parenthesized digits, dingbats,
+    fractions) fell outside the v5 class (automator v5, F-V5-1). The
+    category is the class; nothing is enumerated."""
+    return ch.isdigit() or unicodedata.category(ch) in ("Nd", "No")
+
+
+def _fold_digit_chars(text: str) -> str:
+    """The digit-folded normal form shared by gate and sanitizer: every
+    digit character (by category, see ``_is_digit_char``) becomes the
+    ASCII digit ``0``. The fold is length-preserving and maps word
+    characters to word characters, so match spans and word boundaries
+    in the folded form are spans and boundaries of the original text,
+    and the patterns below can read ``\\d`` as exactly the category
+    digits."""
+    return "".join("0" if _is_digit_char(ch) else ch for ch in text)
+
+
+def _sub_on_folded_form(pattern: re.Pattern[str], repl: str, text: str) -> str:
+    """Substitute ``pattern`` matches judged on the digit-folded normal
+    form, splicing the replacements into the ORIGINAL text. Because the
+    fold preserves length, spans found in the folded form are spans of
+    the original; digit glyphs outside a match are never rewritten, so
+    innocent text stays byte-for-byte identical."""
+    folded = _fold_digit_chars(text)
+    pieces: list[str] = []
+    last = 0
+    for match in pattern.finditer(folded):
+        pieces.append(text[last:match.start()])
+        pieces.append(repl)
+        last = match.end()
+    if not pieces:
+        return text
+    pieces.append(text[last:])
+    return "".join(pieces)
+
+
 def _leading_digit_run(component: str) -> int:
     """Length of the component's leading digit run, counting ASCII
     digits, category-Nd digits and the category-No digit glyphs
-    (superscripts, subscripts and family)."""
+    (superscripts, subscripts and family) — by category, via the one
+    shared criterion ``_is_digit_char``."""
     run = 0
     for ch in component:
-        if ch.isdigit() or unicodedata.category(ch) in ("Nd", "No"):
+        if _is_digit_char(ch):
             run += 1
         else:
             break
@@ -287,7 +339,16 @@ def _is_exempt_token(token: str) -> bool:
     if "=" in core:
         key, _, value = core.rpartition("=")
         if value and re.fullmatch(r"[A-Za-z0-9_.\-]+", key):
-            core = value
+            # The value may carry its own dressing — backticks or quotes
+            # composed with the ``key=`` prefix (``file=`hermes.txt```,
+            # ``file='hermes.txt'``): strip it and judge the bare name.
+            # The composed dressing does not launder provenance — the
+            # stem rule still rejects a dressed construction
+            # (``file=`hermes-agent.txt``` stays blocked) (automator v5,
+            # F-V5-3).
+            core = value.strip(_TOKEN_LEAD_PUNCT).rstrip(_TOKEN_EDGE_PUNCT)
+            if not core:
+                return False
     low = core.lower()
     if "/" in low or "\\" in low:
         parts = [p for p in re.split(r"[/\\]", low) if p]
@@ -340,15 +401,45 @@ _SEP_CLASS = r"[\s\-_‐-―]"
 # collapses that gap — the token is judged on its normalized form — instead
 # of enumerating spellings, and the gate and the sanitizer share this one
 # class so they cannot disagree (automator v3, F-A/F-B).
-# Digits of the brand constructions: ASCII and category-Nd digits
-# (``\d``) plus the digit glyphs of Unicode category No — superscripts
-# (``²`` U+00B2), subscripts (``₂`` U+2082) and family — which are word
-# characters but are NOT covered by ``\d`` (automator v4, F-V4-3).
-_DIGIT_CLASS = r"[\d²³¹⁰⁴-⁹₀-₉①-⑳㈠-㈩]"
-_BRAND_GAP_CLASS = r"[\s\-_‐-―\d²³¹⁰⁴-⁹₀-₉①-⑳㈠-㈩]"
+# Digits in the brand constructions are judged by Unicode CATEGORY on the
+# digit-folded normal form (see ``_fold_digit_chars``): every character of
+# category Nd or No has become an ASCII digit there, so ``\d`` in the
+# classes below denotes exactly the category digits — ASCII, Nd and the
+# whole of No (superscripts, subscripts, circled, parenthesized, dingbat
+# and fraction glyphs alike). The v5 correction instead enumerated glyph
+# ranges of category No inside the class, and every unlisted subfamily
+# crossed both surfaces (automator v5, F-V5-1); ranges are not the
+# category, so nothing is enumerated here.
+_DIGIT_CLASS = r"\d"
+_BRAND_GAP_CLASS = r"[\s\-_‐-―\d]"
+
+
+def _flex_word(word: str) -> str:
+    """Regex judging a brand word on its digit-folded skeleton: digits
+    may be interleaved between its letters, and at most one letter may
+    be replaced by digits (``N0us``, ``Researc2h`` — automator v5,
+    F-V5-2). Requiring all-but-at-most-one letters literal keeps a bare
+    digit run from being the word (``2024 research`` is not the
+    construction)."""
+    alternatives = [r"\d*".join(re.escape(ch) for ch in word) + r"\d*"]
+    for i in range(len(word)):
+        parts = []
+        for j, ch in enumerate(word):
+            parts.append(r"\d+" if j == i else re.escape(ch) + r"\d*")
+        alternatives.append("".join(parts))
+    return "(?:" + "|".join(alternatives) + ")"
+
+
+# The Nous construction tolerates, between its two words, the shared
+# gap class plus the dot that segments a domain (``nous2.research.com``,
+# also inside ``team@…`` — automator v5, F-V5-2). A standalone ``nous``
+# is already provenance under the gate's own ``\bnous\b`` rule, so the
+# dot in this gap admits no prose the module did not already judge.
+_NOUS_GAP_CLASS = r"[\s\-_‐-―\d.]"
+_NOUS_CONSTRUCTION = _flex_word("nous") + _NOUS_GAP_CLASS + "*" + _flex_word("research")
 _PROVENANCE_PATTERNS = (
-    (re.compile(r"nousresearch" + _DIGIT_CLASS + r"*\.[a-z]{2,}", re.IGNORECASE), "nousresearch domain"),
-    (re.compile(r"nous" + _BRAND_GAP_CLASS + r"*research", re.IGNORECASE), "nous research"),
+    (re.compile(_NOUS_CONSTRUCTION + r"\.[a-z]{2,}", re.IGNORECASE), "nousresearch domain"),
+    (re.compile(_NOUS_CONSTRUCTION, re.IGNORECASE), "nous research"),
     (re.compile(r"\bnousresearch\b", re.IGNORECASE), "nousresearch"),
     (re.compile(r"\bnous\b", re.IGNORECASE), "nous"),
     (re.compile(r"\bhermesagent\b", re.IGNORECASE), "hermesagent"),
@@ -357,6 +448,20 @@ _PROVENANCE_PATTERNS = (
     (re.compile(r"\bhermes" + _DIGIT_CLASS + r"+", re.IGNORECASE), "hermes<digit>"),
     (re.compile(r"\bhermes\b", re.IGNORECASE), "hermes"),
 )
+
+# Sanitizer rules judged on the digit-folded normal form (applied via
+# _sub_on_folded_form, in the chain order of sanitize_model_visible_text).
+_NOUS_DOMAIN_SANITIZE_RE = re.compile(
+    r"[^\s)\]>]*" + _NOUS_CONSTRUCTION + r"\.[a-z]{2,}[^\s)\]>]*", re.IGNORECASE
+)
+_NOUS_PROSE_SANITIZE_RE = re.compile(r"\b" + _NOUS_CONSTRUCTION + r"[\w]*", re.IGNORECASE)
+_HERMES_AGENT_SANITIZE_RE = re.compile(
+    r"\bhermes" + _BRAND_GAP_CLASS + r"*agent[\w]*", re.IGNORECASE
+)
+_HERMES_SEP_DIGIT_SANITIZE_RE = re.compile(
+    r"\bhermes" + _SEP_CLASS + r"*(?=" + _DIGIT_CLASS + r")", re.IGNORECASE
+)
+_HERMES_DIGIT_SANITIZE_RE = re.compile(r"\bhermes(?=" + _DIGIT_CLASS + r")", re.IGNORECASE)
 
 _ABSOLUTE_PATH_TOKEN = re.compile(r"^(?:[a-z]:[\\/]|/|~/|~\\|\\\\)", re.IGNORECASE)
 
@@ -382,7 +487,9 @@ def _prose_outside_absolute_paths(text: str) -> str:
 def assert_rhodiz_model_context_clean(text: str, *, home: str | Path | None = None) -> None:
     if not is_rhodiz_product_mode(home):
         return
-    prose = _prose_outside_absolute_paths(text)
+    # Judged on the same digit-folded normal form the sanitizer uses,
+    # so the two surfaces cannot disagree about what a digit is.
+    prose = _fold_digit_chars(_prose_outside_absolute_paths(text))
     leaks = [label for pattern, label in _PROVENANCE_PATTERNS if pattern.search(prose)]
     if leaks:
         logger.warning(
