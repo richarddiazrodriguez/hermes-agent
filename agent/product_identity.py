@@ -356,6 +356,19 @@ def _fold_judgeable_form(text: str) -> str:
       provenance was invisible to both surfaces (automator v6,
       F-V6-4). An Lm char INSIDE a token — the apostrophe of
       ``donʼt`` — is in no edge run and is never folded.
+
+    - an edge-dressing run that opens or closes the VALUE of a
+      ``key=value`` token is an edge run too. The exemption judgment
+      has always stripped the value's own edges after a valid key
+      (``file=ʼhermes.txtʼ`` is a filename); the judgeable form
+      now computes its edge runs over the same value span, via the
+      one shared ``_key_value_split``, so dressing behind ``key=``
+      is judged exactly as on a bare token and Lm-dressed
+      provenance behind ``key=`` (``file=ʼhermes-agent.txtʼ``,
+      ``file=ʼnousʼ``) reads as its true-quote equivalent on
+      both surfaces (automator v7, F-V7-1). Dressing INSIDE the
+      value, between its edges, is in no edge run and is never
+      folded, exactly like an internal apostrophe.
     """
     chars = list(text)
     edge = [False] * len(chars)
@@ -369,6 +382,26 @@ def _fold_judgeable_form(text: str) -> str:
         while j >= i and _is_edge_dressing(chars[j]):
             edge[j] = True
             j -= 1
+        # The value of a ``key=value`` token has edges of its own:
+        # the dressing run that opens it (right after the ``=``)
+        # and the run that closes it (right before the token's
+        # peeled core ends) are edge runs too, computed over the
+        # value span of the SAME split the exemption judgment uses
+        # (``_key_value_split`` over the token's peeled core), so a
+        # value dressed behind ``key=`` is judged exactly as on a
+        # bare token (automator v7, F-V7-1).
+        split = _key_value_split(text[i:j + 1])
+        if split is not None:
+            vstart = i + split[1]
+            vend = j + 1
+            k = vstart
+            while k < vend and _is_edge_dressing(chars[k]):
+                edge[k] = True
+                k += 1
+            k = vend - 1
+            while k >= vstart and _is_edge_dressing(chars[k]):
+                edge[k] = True
+                k -= 1
     out: list[str] = []
     for i, ch in enumerate(chars):
         category = unicodedata.category(ch)
@@ -414,6 +447,28 @@ def _leading_digit_run(component: str) -> int:
     return run
 
 
+_KEY_VALUE_KEY_RE = re.compile(r"[A-Za-z0-9_.\-]+")
+
+
+def _key_value_split(core: str) -> tuple[str, int] | None:
+    """Split a token core at its ``key=value`` assignment, returning
+    ``(key, value_start)`` — the key and the offset within ``core``
+    where the value begins — or ``None`` when the core is not a
+    ``key=value`` assignment with a plain config key and a non-empty
+    value. This is the ONE notion of where a ``key=value`` value
+    begins and what its edges are, shared by the exemption judgment
+    (which strips the value's own edges and judges the bare name)
+    and by the judgeable form (which computes its edge runs over
+    the same value span), so the surfaces cannot disagree about
+    the value's edges (automator v7, F-V7-1)."""
+    if "=" not in core:
+        return None
+    key, _, value = core.rpartition("=")
+    if not value or _KEY_VALUE_KEY_RE.fullmatch(key) is None:
+        return None
+    return key, len(core) - len(value)
+
+
 def _is_exempt_token(token: str) -> bool:
     core = _strip_token_edges(str(token))
     if not core:
@@ -423,19 +478,18 @@ def _is_exempt_token(token: str) -> bool:
     # does not launder provenance — a construction name behind ``key=``
     # (``file=hermes-agent.txt``) is judged by the same stem rule and
     # stays blocked (automator v4, F-V4-5).
-    if "=" in core:
-        key, _, value = core.rpartition("=")
-        if value and re.fullmatch(r"[A-Za-z0-9_.\-]+", key):
-            # The value may carry its own dressing — backticks or quotes
-            # composed with the ``key=`` prefix (``file=`hermes.txt```,
-            # ``file='hermes.txt'``): strip it and judge the bare name.
-            # The composed dressing does not launder provenance — the
-            # stem rule still rejects a dressed construction
-            # (``file=`hermes-agent.txt``` stays blocked) (automator v5,
-            # F-V5-3).
-            core = _strip_token_edges(value)
-            if not core:
-                return False
+    split = _key_value_split(core)
+    if split is not None:
+        # The value may carry its own dressing — backticks or quotes
+        # composed with the ``key=`` prefix (``file=`hermes.txt```,
+        # ``file='hermes.txt'``): strip it and judge the bare name.
+        # The composed dressing does not launder provenance — the
+        # stem rule still rejects a dressed construction
+        # (``file=`hermes-agent.txt``` stays blocked) (automator v5,
+        # F-V5-3).
+        core = _strip_token_edges(core[split[1]:])
+        if not core:
+            return False
     low = core.lower()
     if "/" in low or "\\" in low:
         parts = [p for p in re.split(r"[/\\]", low) if p]
