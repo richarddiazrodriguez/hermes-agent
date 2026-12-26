@@ -369,6 +369,19 @@ def _fold_judgeable_form(text: str) -> str:
       both surfaces (automator v7, F-V7-1). Dressing INSIDE the
       value, between its edges, is in no edge run and is never
       folded, exactly like an internal apostrophe.
+
+    - when ``_key_value_split`` rejects a token (the value itself
+      contains ``=``, the key carries a ``/``, assignments nest),
+      the value's opening edge is still an edge: the fold falls
+      back to ``_value_edge_offset`` — the offset just after the
+      last ``=`` whose value is non-empty and opens with edge
+      dressing — and computes the value's edge runs over that
+      span. The split's acceptance condition is untouched and
+      the exemption judgment never sees the fallback: only the
+      RECOGNITION of the edge is unified, so the folded form of
+      ``file=ʼhermes-agent=v2.txtʼ`` is byte-identical to its
+      true-quote twin's, exactly as for an accepted split
+      (automator v8, F-V8-1).
     """
     chars = list(text)
     edge = [False] * len(chars)
@@ -389,10 +402,22 @@ def _fold_judgeable_form(text: str) -> str:
         # value span of the SAME split the exemption judgment uses
         # (``_key_value_split`` over the token's peeled core), so a
         # value dressed behind ``key=`` is judged exactly as on a
-        # bare token (automator v7, F-V7-1).
+        # bare token (automator v7, F-V7-1). When that split
+        # REJECTS the token — the value itself contains ``=``,
+        # the key carries a ``/``, assignments nest — the
+        # exemption still judges the whole core, but edge
+        # recognition falls back to ``_value_edge_offset``: the
+        # edge that opens a plausible value is an edge here too,
+        # so a rejected split cannot smuggle a dressed value
+        # past the fold that its true-quote twin cannot pass
+        # (automator v8, F-V8-1).
         split = _key_value_split(text[i:j + 1])
         if split is not None:
-            vstart = i + split[1]
+            voffset = split[1]
+        else:
+            voffset = _value_edge_offset(text[i:j + 1])
+        if voffset is not None:
+            vstart = i + voffset
             vend = j + 1
             k = vstart
             while k < vend and _is_edge_dressing(chars[k]):
@@ -460,13 +485,45 @@ def _key_value_split(core: str) -> tuple[str, int] | None:
     (which strips the value's own edges and judges the bare name)
     and by the judgeable form (which computes its edge runs over
     the same value span), so the surfaces cannot disagree about
-    the value's edges (automator v7, F-V7-1)."""
+    the value's edges (automator v7, F-V7-1). The exemption
+    consumes this split alone; the judgeable form additionally
+    falls back to ``_value_edge_offset`` for edge recognition
+    when this split rejects (automator v8, F-V8-1)."""
     if "=" not in core:
         return None
     key, _, value = core.rpartition("=")
     if not value or _KEY_VALUE_KEY_RE.fullmatch(key) is None:
         return None
     return key, len(core) - len(value)
+
+
+def _value_edge_offset(core: str) -> int | None:
+    """Offset where a plausible ``key=value`` value begins, for
+    EDGE RECOGNITION in the judgeable form only, when
+    ``_key_value_split`` rejects the split. The split's acceptance
+    condition is the exemption's semantics and does not move; but
+    a rejected split — the value itself contains ``=``
+    (``file=ʼhermes-agent=v2.txtʼ``), the key carries a ``/``
+    (``dir/file=ʼhermes-agent.txtʼ``), assignments nest
+    (``a=file=ʼnousʼ``) — leaves the value with no edges at all,
+    and a word-character dressing (an Lm) at its opening then
+    denies every pattern its ``\\b`` while the true-quote twin,
+    which needs no split to yield its boundary, is judged
+    (automator v8, F-V8-1). A value edge is plausible where a
+    value could open: just after the LAST ``=`` of the core whose
+    value is non-empty and opens with edge dressing (by category,
+    the one shared ``_is_edge_dressing``). Returns that offset,
+    or ``None`` when no ``=`` of the core opens such a value.
+    The exemption judgment never consumes this: it only tells
+    the judgeable form where a rejected value's edges are."""
+    offset: int | None = None
+    for idx, ch in enumerate(core):
+        if ch != "=":
+            continue
+        value = core[idx + 1:]
+        if value and _is_edge_dressing(value[0]):
+            offset = idx + 1
+    return offset
 
 
 def _is_exempt_token(token: str) -> bool:
