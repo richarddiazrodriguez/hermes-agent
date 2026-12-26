@@ -382,6 +382,25 @@ def _fold_judgeable_form(text: str) -> str:
       ``file=ʼhermes-agent=v2.txtʼ`` is byte-identical to its
       true-quote twin's, exactly as for an accepted split
       (automator v8, F-V8-1).
+
+    - the last-``=`` fallback still misses two compositions of
+      the same notion: the brand in an EARLIER dressing-led
+      segment, stolen by a later innocent dressing-led segment
+      (``file=ʼhermes-agent=ʼnotes.txtʼ``), and dressed
+      provenance behind ANOTHER intra-token separator
+      (``x;ʼhermes-agent.txtʼ``, ``x=1&ʼnousʼ``). The edge that
+      opens EACH dressing-led segment of the token is an edge:
+      the fold additionally computes, over every segment that
+      ``_dressing_led_segments`` recognizes (segments are bounded
+      by the intra-token separators ``=``, ``;``, ``&``, ``,``,
+      ``:``), that segment's opening run and its closing run
+      bounded by the next separator or the end of the core. A
+      segment that does not open with dressing is no edge
+      segment — the Lm inside ``x;donʼt`` opens nothing and is
+      never folded — and the fold can only matter where a brand
+      skeleton follows, so times (``12:30``), URLs and prose
+      ``key:value`` pairs are untouched (automator v9,
+      F-V9-1/F-V9-2).
     """
     chars = list(text)
     edge = [False] * len(chars)
@@ -425,6 +444,28 @@ def _fold_judgeable_form(text: str) -> str:
                 k += 1
             k = vend - 1
             while k >= vstart and _is_edge_dressing(chars[k]):
+                edge[k] = True
+                k -= 1
+        # Every dressing-led segment of the token has edges of
+        # its own, not just the value behind the last plausible
+        # ``=``: a segment that opens with edge dressing behind
+        # ANY intra-token separator (``file=ʼhermes-agent=ʼnotesʼ``,
+        # ``x;ʼhermes-agent.txtʼ``, ``x=1&ʼnousʼ``) opens with an
+        # edge run, and its closing run is bounded by the next
+        # separator or the end of the core (automator v9,
+        # F-V9-1/F-V9-2). This is the same recognition, widened
+        # from "the last plausible value" to "each dressing-led
+        # segment"; the split's acceptance and the exemption are
+        # untouched, as with the fallback above.
+        for seg_start, seg_end in _dressing_led_segments(text[i:j + 1]):
+            sstart = i + seg_start
+            send = i + seg_end
+            k = sstart
+            while k < send and _is_edge_dressing(chars[k]):
+                edge[k] = True
+                k += 1
+            k = send - 1
+            while k >= sstart and _is_edge_dressing(chars[k]):
                 edge[k] = True
                 k -= 1
     out: list[str] = []
@@ -524,6 +565,44 @@ def _value_edge_offset(core: str) -> int | None:
         if value and _is_edge_dressing(value[0]):
             offset = idx + 1
     return offset
+
+
+# The intra-token separators that bound a segment for edge
+# recognition: the assignment ``=`` and the separators the
+# automator-v9 evidence accredits (``;``, ``&``, ``,``, ``:``).
+# A dressing run that opens a segment behind any of them is an
+# edge run, judged by the one shared ``_is_edge_dressing``.
+_SEGMENT_SEPARATORS = frozenset("=;&,:")
+
+
+def _dressing_led_segments(core: str) -> list[tuple[int, int]]:
+    """The ``[start, end)`` spans of the segments of ``core`` that
+    open with edge dressing (by category, the one shared
+    ``_is_edge_dressing``), where a segment is a maximal run of
+    the core bounded by intra-token separators (see
+    ``_SEGMENT_SEPARATORS``) or by the core's own ends. Edge
+    RECOGNITION in the judgeable form only, like
+    ``_value_edge_offset`` — but covering EVERY dressing-led
+    segment, not only the value behind the last plausible ``=``:
+    the v9 fallback pointed past a brand sitting in an earlier
+    dressing-led segment when a later segment also opened with
+    dressing (``file=ʼhermes-agent=ʼnotes.txtʼ``), and it saw no
+    segment at all behind another separator
+    (``x;ʼhermes-agent.txtʼ``, ``x=1&ʼnousʼ``) (automator v9,
+    F-V9-1/F-V9-2). A segment that does not open with dressing is
+    not returned: its characters are inside the token, exactly
+    like the internal apostrophe of ``donʼt`` behind a separator
+    (``x;donʼt``), and are never folded. The exemption judgment
+    never consumes this: it only tells the judgeable form where
+    a segment's edges are."""
+    spans: list[tuple[int, int]] = []
+    seg_start = 0
+    for idx in range(len(core) + 1):
+        if idx == len(core) or core[idx] in _SEGMENT_SEPARATORS:
+            if seg_start < idx and _is_edge_dressing(core[seg_start]):
+                spans.append((seg_start, idx))
+            seg_start = idx + 1
+    return spans
 
 
 def _is_exempt_token(token: str) -> bool:
