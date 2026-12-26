@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import itertools
 import logging
 import os
 import re
@@ -153,6 +154,7 @@ def sanitize_model_visible_text(text: str, *, home: str | Path | None = None) ->
     # edge dressing (automator v5, F-V5-1/F-V5-2; automator v6,
     # F-V6-3/F-V6-4).
     out = _sub_on_folded_form(_NOUS_DOMAIN_SANITIZE_RE, "RHODIZ internal documentation", out)
+    out = _sub_on_folded_form(_NOUS_SPLIT_SANITIZE_RE, "upstream developers", out)
     out = _sub_on_folded_form(_NOUS_PROSE_SANITIZE_RE, "upstream developers", out)
     # Glued camel form (automator v2): ``NousResearch`` with no separator.
     # The bare-word rules are judged on the judgeable form too: left on
@@ -161,6 +163,7 @@ def sanitize_model_visible_text(text: str, *, home: str | Path | None = None) ->
     # F-V6-4 coherence).
     out = _sub_on_folded_form(_NOUS_GLUED_SANITIZE_RE, "upstream developers", out)
     out = _sub_on_folded_form(_NOUS_BARE_SANITIZE_RE, "upstream developers", out)
+    out = _sub_on_folded_form(_HERMES_SPLIT_SANITIZE_RE, "RHODIZ IA", out)
     out = _sub_on_folded_form(_HERMES_AGENT_NAME_SANITIZE_RE, "internal-runtime", out)
     out = _sub_on_folded_form(_HERMES_AGENT_PHRASE_SANITIZE_RE, "RHODIZ IA", out)
     # Separator/digit-glued agent forms (automator v2; normalized in v3 of
@@ -315,6 +318,30 @@ def _is_year_component(component: str, run: int) -> bool:
     return run == 4 and component[:4].isascii() and component[:4].isdigit()
 
 
+def _fold_stem_separators(stem: str) -> str:
+    """Fold a filename stem's SEPARATORS to the ASCII hyphen,
+    exactly as the judgeable form folds them for the gate:
+    every dash punctuation (category Pd), every connector
+    punctuation (category Pc) and the minus sign U+2212 (Sm)
+    become ``-``; every other character — digits above all —
+    keeps its identity, so the year rule still judges the real
+    digits (a category-No glyph does NOT become an ASCII year
+    digit here, exactly as in ``_is_year_component``). The
+    exemption judgment (stem rule and final-component judgment)
+    consumes THIS folded stem, the same form the gate judges,
+    so an exotic separator can neither corrupt an innocent
+    operator file nor launder a construction (automator v13,
+    F-V13-3/F-V13-4 — one root: the exemption judged the raw
+    stem while the gate judged the folded form)."""
+    out = []
+    for ch in stem:
+        if unicodedata.category(ch) in ("Pd", "Pc") or ch == "\u2212":
+            out.append("-")
+        else:
+            out.append(ch)
+    return "".join(out)
+
+
 def _stem_is_exempt(stem: str) -> bool:
     """Whether a filename stem names an operator file, not the brand.
 
@@ -329,6 +356,7 @@ def _stem_is_exempt(stem: str) -> bool:
     also as a component run: ``my-hermes-agent``) — stays
     provenance, extension or not.
     """
+    stem = _fold_stem_separators(stem)
     if stem == "hermes":
         return True
     if "-" not in stem and "_" not in stem:
@@ -386,6 +414,7 @@ def _stem_is_brand_construction(stem: str) -> bool:
     constructions."""
     if not stem:
         return False
+    stem = _fold_stem_separators(stem)
     parts = [p for p in re.split(r"[-_]", stem) if p]
     if not parts:
         return False
@@ -1129,6 +1158,10 @@ _BRAND_GAP_CLASS = r"[\s\-_\d'\u2019\u02bc\u02c8]"
 # the word, and innocent words (``hermesville`` — a letter, not
 # noise, follows the skeleton) stay outside.
 _FLEX_NOISE = "[\\d'\\u2019\\u02bc\\u02c8\\u02b9\\u02ca-]"
+# The interleave class WITHOUT the digit: what may ride along
+# with a digit-for-letter substitution (a dressed or hyphenated
+# leet digit) without spending digit budget.
+_FLEX_NOISE_NODIGIT = "['\\u2019\\u02bc\\u02c8\\u02b9\\u02ca-]"
 
 
 def _flex_word(word: str, *, trailing: bool = True) -> str:
@@ -1136,11 +1169,33 @@ def _flex_word(word: str, *, trailing: bool = True) -> str:
     (see ``_FLEX_NOISE``) may be interleaved between its letters,
     and at most one letter may be replaced by noise (``N0us``,
     ``Researc2h``, ``h3rmes``, ``herʼmes`` — automator v5,
-    F-V5-2; panel v2, A1-F2). Requiring all-but-at-most-one
-    letters literal keeps a bare digit run from being the word
-    (``2024 research`` is not the construction)."""
+    F-V5-2; panel v2, A1-F2) — EXCEPT digit-for-letter
+    substitution, which has its own budget of HALF the
+    skeleton (``h3rm3s``, ``h3rm35``, ``n0u5`` — automator v13, F-V13-1; see the budget note in
+    the body). Requiring the skeleton to stay
+    majority-literal keeps a bare digit run from being the
+    word (``2024 research`` is not the construction)."""
     noise_star = _FLEX_NOISE + "*"
     noise_plus = _FLEX_NOISE + "+"
+    # Digit-for-letter substitution has its OWN budget, distinct
+    # from the generic one-substitution budget above (automator
+    # v13, F-V13-1): leet spelling replaces a letter with ONE
+    # digit (``3`` for ``e``, ``0`` for ``o``, ``5`` for ``s``),
+    # and the canonical leet of the brand does it at several
+    # positions at once (``h3rm3s``, ``h3rm35`` — the ``e``
+    # twice plus the ``s`` — ``n0u5``). The digit budget is
+    # HALF the skeleton, rounded down: at least half the
+    # letters always stay literal (hermes admits three digit
+    # substitutions, nous two), so the skeleton stays
+    # majority-literal. The generic budget stays at one, so a
+    # letter replaced by apostrophe/hyphen noise still
+    # exhausts at one. A bare digit run can never be the word
+    # (``2024 research`` would need literal Nous letters it
+    # does not have and stays innocent), and a neighbour word
+    # carrying digits still has to match the majority of the
+    # skeleton's letters, in order, to trip.
+    digit_sub = r"\d" + _FLEX_NOISE_NODIGIT + "*"
+    digit_budget = len(word) // 2
     # The trailing allowance is digit-class noise only (digits,
     # and the marks/Cf the fold makes ``0``): apostrophe-class
     # noise after the last letter belongs to the GAP classes,
@@ -1159,6 +1214,20 @@ def _flex_word(word: str, *, trailing: bool = True) -> str:
             else:
                 parts.append(re.escape(ch) + noise_star)
         alternatives.append(r"\d*" + "".join(parts))
+    # Digit-for-letter substitutions, from two up to the digit
+    # budget (the F-V13-1 discipline; one is already covered by
+    # the generic budget above).
+    for count in range(2, digit_budget + 1):
+        for subs in itertools.combinations(range(len(word)), count):
+            parts = []
+            for j, ch in enumerate(word):
+                if j in subs:
+                    parts.append(digit_sub)
+                elif j == len(word) - 1 and not trailing:
+                    parts.append(re.escape(ch))
+                else:
+                    parts.append(re.escape(ch) + noise_star)
+            alternatives.append(r"\d*" + "".join(parts))
     return "(?:" + "|".join(alternatives) + ")"
 
 
@@ -1167,10 +1236,69 @@ def _flex_word(word: str, *, trailing: bool = True) -> str:
 # also inside ``team@…`` — automator v5, F-V5-2). A standalone ``nous``
 # is already provenance under the gate's own ``\bnous\b`` rule, so the
 # dot in this gap admits no prose the module did not already judge.
+def _split_skeleton_alternatives(word: str) -> list[str]:
+    """Every way to split ``word`` into two or more fragments
+    separated by ONE simple separator (a single whitespace),
+    as regex alternatives over the plain letters: ``her mes``,
+    ``h e r m e s``, ``no us``, ``n o u s``. The split skeleton
+    is the flexible skeleton's limit form — the separator the
+    skills surface already squeezes away — so prose must judge
+    the same composition when the construction suffix follows
+    (automator v13, F-V13-2). Plain letters only: substitution
+    and interleave inside a split fragment are the flex
+    discipline's own forms, judged by the unsplit patterns."""
+    alts = []
+    n = len(word)
+    for mask in range(1, 1 << (n - 1)):
+        parts = []
+        frag = word[0]
+        for i in range(1, n):
+            if mask & (1 << (i - 1)):
+                parts.append(re.escape(frag))
+                frag = word[i]
+            else:
+                frag += word[i]
+        parts.append(re.escape(frag))
+        alts.append(r"\s".join(parts))
+    return alts
+
+
+def _split_construction(word: str, *, lowercase_fragment: str | None = None) -> str:
+    """The split-skeleton pattern for ``word``. When
+    ``lowercase_fragment`` names a fragment spelling that is
+    ALSO a real innocent word in another case (``us`` the
+    pronoun vs ``US`` the country adjective in ``no US
+    research``), the alternative carrying that exact fragment
+    as a whole token requires it in lowercase: the case is the
+    only property that separates ``no us research`` (the split
+    Nous construction) from ``no US research`` (an innocent
+    English phrase), so the frontier is drawn there and
+    declared, not swept (automator v13, F-V13-2 hard control)."""
+    suffix = r"\s" + (re.escape(lowercase_fragment) if lowercase_fragment else "")
+    alts = []
+    for alt in _split_skeleton_alternatives(word):
+        if lowercase_fragment is not None and alt.endswith(suffix):
+            # The named fragment stands as the LAST fragment (a
+            # whole token of the split): only its lowercase
+            # spelling is the construction (see the docstring).
+            alt = alt[: -len(suffix)] + r"\s(?-i:" + re.escape(lowercase_fragment) + ")"
+        alts.append(alt)
+    return "(?:" + "|".join(alts) + ")"
+
+
 _NOUS_GAP_CLASS = r"[\s\-_\d.'\u2019\u02bc\u02c8]"
 _NOUS_CONSTRUCTION = _flex_word("nous") + _NOUS_GAP_CLASS + "*" + _flex_word("research")
 _HERMES_FLEX = _flex_word("hermes")
+_SPLIT_HERMES_AGENT = (
+    r"\b" + _split_construction("hermes") + _BRAND_GAP_CLASS + r"*agent"
+)
+_SPLIT_NOUS_RESEARCH = (
+    r"\b" + _split_construction("nous", lowercase_fragment="us")
+    + _NOUS_GAP_CLASS + r"*research"
+)
 _PROVENANCE_PATTERNS = (
+    (re.compile(_SPLIT_HERMES_AGENT, re.IGNORECASE), "split hermes agent"),
+    (re.compile(_SPLIT_NOUS_RESEARCH, re.IGNORECASE), "split nous research"),
     (re.compile(_NOUS_CONSTRUCTION + r"\.[a-z]{2,}", re.IGNORECASE), "nousresearch domain"),
     (re.compile(_NOUS_CONSTRUCTION, re.IGNORECASE), "nous research"),
     (re.compile(r"\b" + _flex_word("nous") + _flex_word("research") + r"\b", re.IGNORECASE), "nousresearch"),
@@ -1187,11 +1315,28 @@ _PROVENANCE_PATTERNS = (
 _NOUS_DOMAIN_SANITIZE_RE = re.compile(
     r"[^\s)\]>]*" + _NOUS_CONSTRUCTION + r"\.[a-z]{2,}[^\s)\]>]*", re.IGNORECASE
 )
-_NOUS_PROSE_SANITIZE_RE = re.compile(r"\b" + _NOUS_CONSTRUCTION + r"[\w]*", re.IGNORECASE)
+# The gate's Nous CONSTRUCTION pattern carries no left ``\b``
+# (it blocks ``anous research``), so the sanitizer must see the
+# construction with the same left discipline (automator v13,
+# F-V13-5, the A1-F5 class by letter interposition): a letter
+# run glued to the left of the skeleton is part of the judged
+# token and is consumed with it — what the gate blocks can
+# never leave the sanitizer intact. The bare word ``anous``
+# (a real word, a seabird genus) WITHOUT the construction
+# behind it matches nothing here: the construction — the
+# ``research`` that follows — is what is consumed.
+_NOUS_LETTER_PREFIX = r"[^\W\d_]*"
+_NOUS_PROSE_SANITIZE_RE = re.compile(
+    _NOUS_LETTER_PREFIX + _NOUS_CONSTRUCTION + r"[\w]*", re.IGNORECASE
+)
+_NOUS_SPLIT_SANITIZE_RE = re.compile(_SPLIT_NOUS_RESEARCH + r"[\w]*", re.IGNORECASE)
+_HERMES_SPLIT_SANITIZE_RE = re.compile(_SPLIT_HERMES_AGENT + r"[\w]*", re.IGNORECASE)
 # The bare-word rules live on the judgeable form too, so a dressed
 # occurrence the gate blocks is one the sanitizer can clean
 # (automator v6, F-V6-4 coherence).
-_NOUS_GLUED_SANITIZE_RE = re.compile(r"\b" + _flex_word("nous") + _flex_word("research") + r"\b", re.IGNORECASE)
+_NOUS_GLUED_SANITIZE_RE = re.compile(
+    _NOUS_LETTER_PREFIX + _flex_word("nous") + _flex_word("research") + r"\b", re.IGNORECASE
+)
 _NOUS_BARE_SANITIZE_RE = re.compile(r"\b" + _flex_word("nous", trailing=False) + r"\b", re.IGNORECASE)
 _HERMES_AGENT_NAME_SANITIZE_RE = re.compile(
     r"\b" + _HERMES_FLEX + r"-agent(?:-[A-Za-z0-9_.-]+)?\b", re.IGNORECASE
