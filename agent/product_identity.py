@@ -109,15 +109,23 @@ def _skill_name_is_construction(name: str) -> bool:
     and ``inspecting_hermes`` are the constructions; a name that
     merely carries adjacent substrings without the construction —
     ``hermesville-tours``, ``nous-guide``, ``research-methods``,
-    ``agent-hermes-notes`` — is not."""
+    ``agent-hermes-notes`` — is not. The heading word of each
+    construction is judged with its first generic substitution
+    allowed to render EMPTY (``leading_generic_may_vanish``):
+    squeezing deletes separator-class noise, so the
+    noise-headed spelling (``'ermes-agent``, automator v15,
+    F-V15-2) and the plain missing-letter form are one and the
+    same squeezed string, and this surface — an unanchored
+    substring judgment over that string — judges it as the
+    construction it spells."""
     folded = _fold_judgeable_form(str(name or "").strip().lower())
     squeezed = "".join(ch for ch in folded if ch.isalnum())
     if not squeezed:
         return False
     constructions = (
-        _flex_word("hermes") + _flex_word("agent"),
-        "inspecting" + _flex_word("hermes"),
-        _flex_word("nous") + _flex_word("research"),
+        _flex_word("hermes", leading_generic_may_vanish=True) + _flex_word("agent"),
+        "inspecting" + _flex_word("hermes", leading_generic_may_vanish=True),
+        _flex_word("nous", leading_generic_may_vanish=True) + _flex_word("research"),
     )
     return any(re.search(pat, squeezed, re.IGNORECASE) for pat in constructions)
 
@@ -1217,16 +1225,27 @@ def _flex_roles(word: str) -> list[tuple[str, ...]]:
     return plans
 
 
-def _flex_slot(letter: str, role: str, *, trailing: bool, last: bool, plain: bool) -> str:
+def _flex_slot(
+    letter: str,
+    role: str,
+    *,
+    trailing: bool,
+    last: bool,
+    plain: bool,
+    gen_may_vanish: bool = False,
+) -> str:
     """The regex fragment for one skeleton slot under ``role``.
     A generic substitution is noise-plus; a digit substitution
     is a digit plus digit-free noise (a dressed leet digit
     spends no further budget); a literal letter carries
     trailing interleave noise — except the plain rendering's
     last letter, which stays bare in both forms, and any last
-    letter in the non-trailing form (see ``_flex_word``)."""
+    letter in the non-trailing form (see ``_flex_word``).
+    ``gen_may_vanish`` is the skills surface's own adaptation
+    (see ``_flex_word``): there, and only there, a generic
+    substitution may render as the empty string."""
     if role == "gen":
-        return _FLEX_NOISE + "+"
+        return _FLEX_NOISE + ("*" if gen_may_vanish else "+")
     if role == "dig":
         return r"\d" + _FLEX_NOISE_NODIGIT + "*"
     if last and (plain or not trailing):
@@ -1234,7 +1253,9 @@ def _flex_slot(letter: str, role: str, *, trailing: bool, last: bool, plain: boo
     return re.escape(letter) + _FLEX_NOISE + "*"
 
 
-def _flex_word(word: str, *, trailing: bool = True) -> str:
+def _flex_word(
+    word: str, *, trailing: bool = True, leading_generic_may_vanish: bool = False
+) -> str:
     """Regex judging a brand word on its folded skeleton: noise
     (see ``_FLEX_NOISE``) may be interleaved between its letters,
     and the skeleton may carry substitutions under the SINGLE
@@ -1246,7 +1267,19 @@ def _flex_word(word: str, *, trailing: bool = True) -> str:
     generic plus digits inside that same budget (``h3rm's`` —
     automator v14, F-V14-3). Requiring the skeleton to stay
     majority-literal keeps a bare digit run from being the
-    word (``2024 research`` is not the construction)."""
+    word (``2024 research`` is not the construction).
+
+    ``leading_generic_may_vanish`` serves ONE consumer, the
+    skills surface (``_skill_name_is_construction``): that
+    surface judges the SQUEEZED form of a name, and squeezing
+    deletes separator-class noise outright, so a heading
+    skeleton whose first letter was replaced by such noise
+    (``'ermes-agent``) reaches the flex discipline with the
+    first slot's noise already gone — rendered empty. The
+    flag lets exactly that slot's generic substitution render
+    empty, on that surface only; prose never sets it, because
+    in prose the noise is physically present and is judged
+    as present (automator v15, F-V15-2)."""
     # The trailing allowance is digit-class noise only (digits,
     # and the marks/Cf the fold makes ``0``): apostrophe-class
     # noise after the last letter belongs to the GAP classes,
@@ -1260,7 +1293,14 @@ def _flex_word(word: str, *, trailing: bool = True) -> str:
         parts = []
         for j, (ch, role) in enumerate(zip(word, roles)):
             parts.append(
-                _flex_slot(ch, role, trailing=trailing, last=j == len(word) - 1, plain=plain)
+                _flex_slot(
+                    ch,
+                    role,
+                    trailing=trailing,
+                    last=j == len(word) - 1,
+                    plain=plain,
+                    gen_may_vanish=leading_generic_may_vanish and j == 0,
+                )
             )
         alternatives.append(r"\d*" + "".join(parts) + (tail if plain else ""))
     return "(?:" + "|".join(alternatives) + ")"
@@ -1373,28 +1413,65 @@ def _split_construction(word: str, *, lowercase_fragment: str | None = None) -> 
 _NOUS_GAP_CLASS = r"[\s\-_\d.'\u2019\u02bc\u02c8]"
 _NOUS_CONSTRUCTION = _flex_word("nous") + _NOUS_GAP_CLASS + "*" + _flex_word("research")
 _HERMES_FLEX = _flex_word("hermes")
+
+# The left edge of every brand pattern (automator v15,
+# F-V15-2). A brand match opens at a word boundary, as it
+# always has — and ALSO on the generic noise itself when that
+# noise heads the token: a first letter replaced by non-word
+# noise (``'ermes``, ``'er mes agent``, ``'ous``) has no ``\b``
+# before it, because a boundary needs a word character on one
+# side and the noise is none, so the whole class crossed every
+# ``\b``-anchored surface while its digit twin (``3ermes``, a
+# word character, its boundary intact) was caught. The edge is
+# a UNION, not a replacement: ``\b`` already opens on the
+# noise when a word character precedes it (``a'ermes`` was
+# judged before this round, on the word-to-noise transition),
+# and the added branch opens on the noise when a NON-word
+# character (or the start of the string) precedes it. The only
+# start still refused is inside a word — a word character on
+# BOTH sides — which is exactly the discipline that keeps
+# ``xhermes`` innocent. The added branch can only ever consume
+# what the pattern's first slot admits (a generic
+# substitution's noise run), so no other text becomes
+# reachable through it.
+_BRAND_LEFT = r"(?:\b|(?<!\w)(?=\W))"
+
+# The split construction's suffix is composed from the same
+# single source as everything else (automator v15, F-V15-1):
+# the flexed suffix or the split suffix. Before this round
+# the split patterns ended in the LITERAL suffix, so any
+# admitted substitution in the second word — or the suffix's
+# own partition — crossed the prose whole while skills, which
+# squeezes separators and flexes both words, judged it; the
+# unsplit spaced twin was covered only incidentally by the
+# bare-token rule, and in the split form there is no bare
+# token to lean on.
+_SPLIT_SUFFIX_AGENT = "(?:" + _flex_word("agent") + "|" + _split_construction("agent") + ")"
+_SPLIT_SUFFIX_RESEARCH = (
+    "(?:" + _flex_word("research") + "|" + _split_construction("research") + ")"
+)
 _SPLIT_HERMES_AGENT = (
-    r"\b" + _split_construction("hermes") + _BRAND_GAP_CLASS + r"*agent"
+    _BRAND_LEFT + _split_construction("hermes") + _BRAND_GAP_CLASS + r"*" + _SPLIT_SUFFIX_AGENT
 )
 _SPLIT_NOUS_RESEARCH = (
-    r"\b" + _split_construction("nous", lowercase_fragment="us")
-    + _NOUS_GAP_CLASS + r"*research"
+    _BRAND_LEFT + _split_construction("nous", lowercase_fragment="us")
+    + _NOUS_GAP_CLASS + r"*" + _SPLIT_SUFFIX_RESEARCH
 )
 _PROVENANCE_PATTERNS = (
     (re.compile(_SPLIT_HERMES_AGENT, re.IGNORECASE), "split hermes agent"),
     (re.compile(_SPLIT_NOUS_RESEARCH, re.IGNORECASE), "split nous research"),
     (re.compile(_NOUS_CONSTRUCTION + r"\.[a-z]{2,}", re.IGNORECASE), "nousresearch domain"),
     (re.compile(_NOUS_CONSTRUCTION, re.IGNORECASE), "nous research"),
-    (re.compile(r"\b" + _flex_word("nous") + _flex_word("research") + r"\b", re.IGNORECASE), "nousresearch"),
-    (re.compile(r"\b" + _flex_word("nous", trailing=False) + r"\b", re.IGNORECASE), "nous"),
+    (re.compile(_BRAND_LEFT + _flex_word("nous") + _flex_word("research") + r"\b", re.IGNORECASE), "nousresearch"),
+    (re.compile(_BRAND_LEFT + _flex_word("nous", trailing=False) + r"\b", re.IGNORECASE), "nous"),
     # The glued Hermes construction folds BOTH components, as the Nous
     # glued twin always did (automator v14, F-V14-4: ``hermesag3nt`` crossed
     # the prose while ``nousr3search`` was caught).
-    (re.compile(r"\b" + _HERMES_FLEX + _flex_word("agent") + r"\b", re.IGNORECASE), "hermesagent"),
-    (re.compile(r"\b" + _HERMES_FLEX + _BRAND_GAP_CLASS + r"*agent", re.IGNORECASE), "hermes agent"),
-    (re.compile(r"\b" + _HERMES_FLEX + _SEP_CLASS + r"*" + _DIGIT_CLASS, re.IGNORECASE), "hermes<digit>"),
-    (re.compile(r"\b" + _HERMES_FLEX + _DIGIT_CLASS + r"+", re.IGNORECASE), "hermes<digit>"),
-    (re.compile(r"\b" + _flex_word("hermes", trailing=False) + r"\b", re.IGNORECASE), "hermes"),
+    (re.compile(_BRAND_LEFT + _HERMES_FLEX + _flex_word("agent") + r"\b", re.IGNORECASE), "hermesagent"),
+    (re.compile(_BRAND_LEFT + _HERMES_FLEX + _BRAND_GAP_CLASS + r"*agent", re.IGNORECASE), "hermes agent"),
+    (re.compile(_BRAND_LEFT + _HERMES_FLEX + _SEP_CLASS + r"*" + _DIGIT_CLASS, re.IGNORECASE), "hermes<digit>"),
+    (re.compile(_BRAND_LEFT + _HERMES_FLEX + _DIGIT_CLASS + r"+", re.IGNORECASE), "hermes<digit>"),
+    (re.compile(_BRAND_LEFT + _flex_word("hermes", trailing=False) + r"\b", re.IGNORECASE), "hermes"),
 )
 
 # Sanitizer rules judged on the judgeable normal form (applied via
@@ -1424,20 +1501,20 @@ _HERMES_SPLIT_SANITIZE_RE = re.compile(_SPLIT_HERMES_AGENT + r"[\w]*", re.IGNORE
 _NOUS_GLUED_SANITIZE_RE = re.compile(
     _NOUS_LETTER_PREFIX + _flex_word("nous") + _flex_word("research") + r"\b", re.IGNORECASE
 )
-_NOUS_BARE_SANITIZE_RE = re.compile(r"\b" + _flex_word("nous", trailing=False) + r"\b", re.IGNORECASE)
+_NOUS_BARE_SANITIZE_RE = re.compile(_BRAND_LEFT + _flex_word("nous", trailing=False) + r"\b", re.IGNORECASE)
 _HERMES_AGENT_NAME_SANITIZE_RE = re.compile(
-    r"\b" + _HERMES_FLEX + r"-agent(?:-[A-Za-z0-9_.-]+)?\b", re.IGNORECASE
+    _BRAND_LEFT + _HERMES_FLEX + r"-agent(?:-[A-Za-z0-9_.-]+)?\b", re.IGNORECASE
 )
-_HERMES_AGENT_PHRASE_SANITIZE_RE = re.compile(r"\b" + _HERMES_FLEX + r"\s+Agent\b", re.IGNORECASE)
-_HERMES_GLUED_SANITIZE_RE = re.compile(r"\b" + _HERMES_FLEX + _flex_word("agent") + r"\b", re.IGNORECASE)
-_HERMES_BARE_SANITIZE_RE = re.compile(r"\b" + _flex_word("hermes", trailing=False) + r"\b", re.IGNORECASE)
+_HERMES_AGENT_PHRASE_SANITIZE_RE = re.compile(_BRAND_LEFT + _HERMES_FLEX + r"\s+Agent\b", re.IGNORECASE)
+_HERMES_GLUED_SANITIZE_RE = re.compile(_BRAND_LEFT + _HERMES_FLEX + _flex_word("agent") + r"\b", re.IGNORECASE)
+_HERMES_BARE_SANITIZE_RE = re.compile(_BRAND_LEFT + _flex_word("hermes", trailing=False) + r"\b", re.IGNORECASE)
 _HERMES_AGENT_SANITIZE_RE = re.compile(
-    r"\b" + _HERMES_FLEX + _BRAND_GAP_CLASS + r"*agent[\w]*", re.IGNORECASE
+    _BRAND_LEFT + _HERMES_FLEX + _BRAND_GAP_CLASS + r"*agent[\w]*", re.IGNORECASE
 )
 _HERMES_SEP_DIGIT_SANITIZE_RE = re.compile(
-    r"\b" + _HERMES_FLEX + _SEP_CLASS + r"*(?=" + _DIGIT_CLASS + r")", re.IGNORECASE
+    _BRAND_LEFT + _HERMES_FLEX + _SEP_CLASS + r"*(?=" + _DIGIT_CLASS + r")", re.IGNORECASE
 )
-_HERMES_DIGIT_SANITIZE_RE = re.compile(r"\b" + _HERMES_FLEX + r"(?=" + _DIGIT_CLASS + r")", re.IGNORECASE)
+_HERMES_DIGIT_SANITIZE_RE = re.compile(_BRAND_LEFT + _HERMES_FLEX + r"(?=" + _DIGIT_CLASS + r")", re.IGNORECASE)
 
 _ABSOLUTE_PATH_TOKEN = re.compile(r"^(?:[a-z]:[\\/]|/|~/|~\\|\\\\)", re.IGNORECASE)
 
