@@ -280,6 +280,39 @@ _EDGE_DRESSING_CATEGORIES = frozenset({
 })
 
 
+# The quote family inside the dressing set: the punctuation
+# that opens, closes or quotes (Ps/Pe/Pi/Pf/Po) and the
+# modifier symbols (Sk). Every member of these categories is
+# a NON-word character, so a member can dress a brand skeleton
+# at ANY position a pattern must consume it — heading the
+# token, glued behind a letter, interleaved in the skeleton or
+# standing in a gap — and in every such position its ASCII
+# twin (the straight quote, the one member the noise classes
+# have always named) was already judged. The judgeable form
+# therefore folds every member of these categories to the
+# straight quote wherever it sits (see
+# ``_fold_judgeable_form``), except the members the module
+# itself uses as structure rather than dressing
+# (``_QUOTE_FOLD_EXCEPTIONS``, derived below from the
+# module's own separator inventory): those keep their
+# identity inside a token — the fold of innocent prose
+# carrying them is pinned byte-for-byte since the v10/v11
+# rounds — and fold only in a token's leading run, where
+# they can only be dressing. The remaining dressing categories keep their narrower
+# disciplines: Lm is a word character and folds at edges only
+# (its inside-word life is real — the apostrophe of
+# ``donʼt``), and Sm/So carry structural characters (the
+# ``=`` of an assignment is Sm) and fold at edges only, where
+# they can only be dressing (automator v16, F-V16-1: the v15
+# closure named the categories — Po, Pf, Lm, Pd — but the
+# fold normalized only the enumerated members of them, so
+# every unlisted sister — PRIME U+2032 of Po itself, U+00BB
+# of Pf itself, the Pi/Ps quote family, the Sk accents —
+# crossed both prose surfaces while skills, which squeezes by
+# category, caught them all).
+_QUOTE_DRESSING_CATEGORIES = frozenset({"Ps", "Pe", "Pi", "Pf", "Po", "Sk"})
+
+
 def _is_edge_dressing(ch: str) -> bool:
     """Whether ``ch`` is strippable edge dressing, by Unicode
     category (see the table above). This is the ONE definition of a
@@ -617,14 +650,43 @@ def _fold_judgeable_form(text: str) -> str:
       true-quote twin, while a letter that begins or continues
       a real word (``lʼagent``, a Lo word, a letter glued to
       the brand) keeps presenting a word character.
+
+    - edge dressing folds to the straight quote BY CATEGORY,
+      not by member (automator v16, F-V16-1). Before this
+      round the fold rewrote only the Lm members of an edge
+      run, so the run's other glyphs stood as themselves and
+      the noise classes — which name the straight quote and a
+      few listed sisters — could not consume them: a first
+      letter replaced by U+2018, U+2032, U+00BB, a backtick or
+      any other unlisted member of the SAME categories the
+      v15 closure named crossed gate and sanitizer in every
+      form, while the skills surface, which squeezes by
+      category, caught them all. Now every character of an
+      edge run folds (the whole of
+      ``_EDGE_DRESSING_CATEGORIES``, the one set the
+      exemption strips by), and every member of the quote
+      family (``_QUOTE_DRESSING_CATEGORIES`` — all non-word
+      characters) folds wherever it sits, because a boundary
+      opens on it inside a token too (glued behind a letter —
+      the ASCII twin was judged since the v15 round) and the
+      interleave and gap classes must consume it there. The
+      members the module itself uses as structure
+      (``_QUOTE_FOLD_EXCEPTIONS`` — its segment separators of
+      the family, its domain separator, its path separator)
+      keep their identity inside a token and fold only in a
+      token's leading run. Lm keeps its edge-only
+      discipline and Sm/So fold at edges only, for the
+      reasons ``_QUOTE_DRESSING_CATEGORIES`` declares.
     """
     chars = list(text)
     edge = [False] * len(chars)
+    leading = [False] * len(chars)
     for match in re.finditer(r"\S+", text):
         start, end = match.start(), match.end()
         i = start
         while i < end and _is_edge_dressing(chars[i]):
             edge[i] = True
+            leading[i] = True
             i += 1
         j = end - 1
         while j >= i and _is_edge_dressing(chars[j]):
@@ -736,7 +798,34 @@ def _fold_judgeable_form(text: str) -> str:
             # ``upstream developers\\uff0dresearch`` loses its
             # residue.
             out.append("-")
-        elif edge[i] and category == "Lm":
+        elif category in _QUOTE_DRESSING_CATEGORIES \
+                and ch not in _QUOTE_FOLD_EXCEPTIONS:
+            # The quote family folds to the straight quote
+            # wherever it sits (see the docstring and
+            # ``_QUOTE_DRESSING_CATEGORIES``): all its members
+            # are non-word characters, so the fold preserves
+            # every boundary and can only matter where a brand
+            # skeleton follows. The structural members are
+            # excepted (``_QUOTE_FOLD_EXCEPTIONS``): they keep
+            # their identity inside a token and fold under
+            # the next branch at an edge, like the rest of the
+            # dressing set.
+            out.append("'")
+        elif edge[i] and category in _EDGE_DRESSING_CATEGORIES \
+                and (ch not in _QUOTE_FOLD_EXCEPTIONS or leading[i]):
+            # The rest of the dressing set at an edge: Lm (the
+            # standing v6 fold — a word character, folded only
+            # here, where it can only be dressing) and Sm/So
+            # (structural inside a token, dressing at an edge).
+            # The structural exceptions of the quote family
+            # reach this branch too, but fold only in a token's
+            # LEADING run: a separator heading a token can only
+            # be dressing, while the structural one is flanked
+            # by the operands it separates — a trailing or
+            # internal separator in innocent prose (the comma
+            # and colon of ``at noon, plain prose: nothing
+            # here``) is pinned byte-for-byte since the v10
+            # round and keeps its identity here.
             out.append("'")
         else:
             out.append(ch)
@@ -836,6 +925,30 @@ def _value_edge_offset(core: str) -> int | None:
 # A dressing run that opens a segment behind any of them is an
 # edge run, judged by the one shared ``_is_edge_dressing``.
 _SEGMENT_SEPARATORS = frozenset("=;&,:")
+
+
+# The members of the quote family (``_QUOTE_DRESSING_CATEGORIES``)
+# that the module itself uses as STRUCTURE, not dressing, and
+# that therefore keep their identity inside a token in the
+# judgeable form: the domain separator (the full stop, a
+# literal of the brand patterns below), the path separator
+# (the solidus — a slash-headed token is an absolute path,
+# which the gate drops as operator data before any folding,
+# so the sanitizer's form must not fold it either), and every
+# segment separator that belongs to the family. The set is
+# derived from the module's own separator inventory, not
+# enumerated by glyph: a future separator joins it by joining
+# ``_SEGMENT_SEPARATORS``. In the fold they keep their
+# identity everywhere except a token's leading run, where a
+# separator can only be dressing: the structural one is
+# flanked by the operands it separates, and a trailing or
+# internal separator in innocent prose is pinned
+# byte-for-byte since the v10 round.
+_QUOTE_FOLD_EXCEPTIONS = frozenset({".", "/"}) | frozenset(
+    ch
+    for ch in _SEGMENT_SEPARATORS
+    if unicodedata.category(ch) in _QUOTE_DRESSING_CATEGORIES
+)
 
 
 def _dressing_led_segments(core: str) -> list[tuple[int, int]]:
@@ -1149,7 +1262,7 @@ _SEP_CLASS = r"[\s\-_'’ʼˈ]"
 # crossed both surfaces (automator v5, F-V5-1); ranges are not the
 # category, so nothing is enumerated here.
 _DIGIT_CLASS = r"\d"
-_BRAND_GAP_CLASS = r"[\s\-_\d'\u2019\u02bc\u02c8]"
+_BRAND_GAP_CLASS = r"[\s\-_\d.'\u2019\u02bc\u02c8]"
 
 
 # The flexible skeleton discipline, shared by BOTH brand words
@@ -1307,11 +1420,22 @@ def _flex_word(
 
 
 
-# The Nous construction tolerates, between its two words, the shared
-# gap class plus the dot that segments a domain (``nous2.research.com``,
-# also inside ``team@…`` — automator v5, F-V5-2). A standalone ``nous``
-# is already provenance under the gate's own ``\bnous\b`` rule, so the
-# dot in this gap admits no prose the module did not already judge.
+# The two constructions share ONE gap discipline (automator
+# v16, F-V16-2): between a brand skeleton and its suffix, any
+# interleaving of separators and digits — and the dot that
+# segments a domain (``nous2.research.com``, also inside
+# ``team@…`` — automator v5, F-V5-2) — is the same
+# construction. The dot stood only in the Nous class, so the
+# split Hermes construction with a dot gap (``her mes.agent``)
+# crossed both prose surfaces while its Nous twin was caught.
+# A standalone brand word is already provenance under the
+# gate's own bare rules, so the dot in this gap admits no
+# prose the module did not already judge: it can only matter
+# where the suffix follows, and skeleton + dot + suffix IS
+# the construction. ``_BRAND_GAP_CLASS`` and
+# ``_NOUS_GAP_CLASS`` are the same class from this round on;
+# they keep their separate names because each is composed
+# into its own brand's patterns.
 def _split_flex_alternatives(word: str, lowercase_fragment: str | None = None) -> list[str]:
     """Every split rendering of ``word``: the SAME substitution
     discipline as the unsplit skeleton (:func:`_flex_roles`,
