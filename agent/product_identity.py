@@ -1262,7 +1262,30 @@ _SEP_CLASS = r"[\s\-_'’ʼˈ]"
 # crossed both surfaces (automator v5, F-V5-1); ranges are not the
 # category, so nothing is enumerated here.
 _DIGIT_CLASS = r"\d"
-_BRAND_GAP_CLASS = r"[\s\-_\d.'\u2019\u02bc\u02c8]"
+# The modifier letters of the gap classes below (their Lm
+# members), derived from the Unicode table at import time:
+# the category is the class and no glyph is enumerated — the
+# discipline the module already keeps for digits (categories
+# Nd/No behind ``\d`` on the judgeable form) and for the
+# quote family (folded by category in
+# ``_fold_judgeable_form``). An Lm inside a token stands as
+# itself in the judgeable form — the fold folds an Lm only
+# at a token edge, to the straight quote the classes already
+# carry — so an Lm sitting in the gap is judged only if the
+# class itself carries the whole category. The two glyphs
+# the classes used to list (U+02BC, U+02C8) left their
+# unlisted sisters outside the one class the v17 round
+# declared shared by both brands: U+02BB crossed the gap of
+# Hermes and Nous alike and U+02B9 crossed the Nous gap,
+# while U+02B9 in the Hermes gap was caught by the suffix
+# machinery instead — the same glyph judged differently by
+# brand inside the shared class (automator v17, F-V17-1).
+_GAP_LM_FRAGMENT = "".join(
+    f"\\u{cp:04x}" if cp <= 0xFFFF else f"\\U{cp:08x}"
+    for cp in range(0x110000)
+    if unicodedata.category(chr(cp)) == "Lm"
+)
+_BRAND_GAP_CLASS = r"[\s\-_\d.'\u2019" + _GAP_LM_FRAGMENT + "]"
 
 
 # The flexible skeleton discipline, shared by BOTH brand words
@@ -1534,7 +1557,7 @@ def _split_construction(word: str, *, lowercase_fragment: str | None = None) -> 
 
 
 
-_NOUS_GAP_CLASS = r"[\s\-_\d.'\u2019\u02bc\u02c8]"
+_NOUS_GAP_CLASS = r"[\s\-_\d.'\u2019" + _GAP_LM_FRAGMENT + "]"
 _NOUS_CONSTRUCTION = _flex_word("nous") + _NOUS_GAP_CLASS + "*" + _flex_word("research")
 _HERMES_FLEX = _flex_word("hermes")
 
