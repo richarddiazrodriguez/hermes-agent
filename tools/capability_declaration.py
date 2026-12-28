@@ -13,8 +13,9 @@ two still agree:
   against it in BOTH directions — declared-but-not-registered,
   registered-but-not-declared, availability flips (permission changes), gate
   changes, schema-fingerprint drift, descriptive-content drift (``description``
-  and ``invocation``) and a declaration digest that does not match its own
-  rows. :func:`assert_correspondence` is the fail-closed form used as the
+  and ``invocation``), duplicated declared names and a declaration digest
+  that does not match its own rows. :func:`assert_correspondence` is the
+  fail-closed form used as the
   drift test.
 
 Fail-closed contract: there is NO cache and NO fallback in this module. A
@@ -234,7 +235,10 @@ def verify_correspondence(registry, declaration: CapabilityDeclaration,
     *declaration* row by row: declared-but-not-registered,
     registered-but-not-declared, availability flips, gate changes,
     schema-fingerprint drift and descriptive-content drift (``description``
-    and ``invocation``). It also recomputes the digest of *declaration*'s own
+    and ``invocation``). A name declared more than once is itself a
+    divergence: the per-name comparison can only keep one row per name,
+    so a duplicate row could otherwise hide uncompared content behind
+    its twin. It also recomputes the digest of *declaration*'s own
     rows and reports a mismatch: a served declaration whose digest does not
     correspond to its rows is itself a divergence. Propagates
     :class:`CapabilityRegistryUnavailable` when the registry cannot be read —
@@ -246,6 +250,14 @@ def verify_correspondence(registry, declaration: CapabilityDeclaration,
     declared = {row.name: row for row in declaration.rows}
     current = {row.name: row for row in live.rows}
     divergences = []
+    declared_counts: dict[str, int] = {}
+    for row in declaration.rows:
+        declared_counts[row.name] = declared_counts.get(row.name, 0) + 1
+    for name in sorted(declared_counts):
+        if declared_counts[name] > 1:
+            divergences.append(
+                f"tool {name!r}: name is declared {declared_counts[name]} "
+                f"times in the declaration (duplicate rows are a divergence)")
     for name in sorted(declared):
         if name not in current:
             divergences.append(

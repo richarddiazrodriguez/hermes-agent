@@ -389,3 +389,58 @@ class TestDeclarationContentDrift:
         assert after.rows[0].schema_fingerprint == before.rows[0].schema_fingerprint
         assert after.digest != before.digest
         assert verify_correspondence(reg, after) == []
+
+
+class TestDeclarationDuplicateNames:
+    """F-B2: a served declaration carrying the same tool name twice is a
+    divergence in itself. The per-name comparison keeps only one row per
+    name, so a false twin placed before the honest row used to pass the
+    check while render_text() served the false content — with an honestly
+    recomputed digest covering the whole sequence. Cardinality is part of
+    the contract: the generator emits exactly one row per tool."""
+
+    def _two_tools(self):
+        reg = ToolRegistry()
+        _register(reg, "alfa")
+        _register(reg, "beta", toolset="skills")
+        return reg, generate_declaration(reg)
+
+    def test_twin_false_description_first_is_detected(self):
+        reg, decl = self._two_tools()
+        by_name = {row.name: row for row in decl.rows}
+        falsa = replace(by_name["alfa"],
+                        description="Descripción falsa servida")
+        tampered = _with_rows(decl, [falsa, by_name["beta"], by_name["alfa"]])
+        assert "Descripción falsa servida" in tampered.render_text()
+        divergences = verify_correspondence(reg, tampered)
+        assert any("alfa" in d and "duplicate" in d for d in divergences)
+        with pytest.raises(CapabilityCorrespondenceError):
+            assert_correspondence(reg, tampered)
+
+    def test_twin_false_invocation_first_is_detected(self):
+        reg, decl = self._two_tools()
+        by_name = {row.name: row for row in decl.rows}
+        falsa = replace(by_name["alfa"], invocation="alfa(falso: string)")
+        tampered = _with_rows(decl, [falsa, by_name["beta"], by_name["alfa"]])
+        divergences = verify_correspondence(reg, tampered)
+        assert any("alfa" in d and "duplicate" in d for d in divergences)
+
+    def test_exact_duplicate_row_is_detected(self):
+        """Even a byte-identical twin is rejected: the check compares one
+        row per name, so any repetition leaves content outside the
+        comparison, whatever the rows contain."""
+        reg, decl = self._two_tools()
+        by_name = {row.name: row for row in decl.rows}
+        tampered = _with_rows(
+            decl, [by_name["alfa"], by_name["beta"], by_name["alfa"]])
+        divergences = verify_correspondence(reg, tampered)
+        assert any("alfa" in d and "duplicate" in d for d in divergences)
+
+    def test_twin_false_last_is_also_flagged_as_duplicate(self):
+        reg, decl = self._two_tools()
+        by_name = {row.name: row for row in decl.rows}
+        falsa = replace(by_name["alfa"],
+                        description="Descripción falsa servida")
+        tampered = _with_rows(decl, [by_name["alfa"], by_name["beta"], falsa])
+        divergences = verify_correspondence(reg, tampered)
+        assert any("alfa" in d and "duplicate" in d for d in divergences)
