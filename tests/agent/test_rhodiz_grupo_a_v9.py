@@ -383,8 +383,8 @@ def test_v9_reconstruct_exception_invalidates_product(monkeypatch):
     assert agent._cached_system_prompt_static is None
 
 
-# --------------------------------------- F-D evidence (NOT a block)
-def test_v9_fd_mismatch_keeps_old_bytes_as_documented(monkeypatch):
+# --------------------------------------- F-D closure (fail-closed)
+def test_v9_fd_mismatch_invalidates_product_mode(monkeypatch):
     monkeypatch.setenv("RHODIZ_PRODUCT_MODE", "1")
     from agent import system_prompt as sp
 
@@ -396,7 +396,9 @@ def test_v9_fd_mismatch_keeps_old_bytes_as_documented(monkeypatch):
         return_value={"stable": "COMPLETELY DIFFERENT STATIC"},
     ):
         sp.reconstruct_static_prefix(agent)
-    # EVIDENCIA-FD.log: old bytes kept, static None, memo = stored prompt.
-    assert agent._cached_system_prompt == stored, f"FD changed: {agent._cached_system_prompt!r}"
+    # F-D CLOSED: in product mode a prefix mismatch is fail-closed,
+    # like the exception path - cached prompt invalidated, static None,
+    # memo = stored prompt. (Was: old bytes kept, EVIDENCIA-FD.log.)
+    assert agent._cached_system_prompt is None, f"FD open: {agent._cached_system_prompt!r}"
     assert agent._cached_system_prompt_static is None
     assert agent._static_rebuild_failed_for == stored

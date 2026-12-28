@@ -1052,7 +1052,11 @@ def reconstruct_static_prefix(agent: Any, system_message: Optional[str] = None, 
     mid-turn failover to a cache-on provider must rebuild the stable tier to
     regain the ``[static, volatile]`` layout.  The rebuilt tier is used ONLY
     when the stored prompt literally starts with it; otherwise static stays
-    None and the stored bytes are sent untouched.  A failed rebuild is memoized
+    None.  Outside RHODIZ product mode the stored bytes are then sent
+    untouched (the legacy upstream contract); in product mode a rebuild that
+    fails OR whose tier does not match the stored prompt is fail-closed: the
+    cached prompt is invalidated so the stale bytes are never served.  A
+    failed rebuild is memoized
     per stored prompt so the retry-loop hot path doesn't redo the file I/O."""
     stored = getattr(agent, "_cached_system_prompt", None)
     existing = getattr(agent, "_cached_system_prompt_static", None)
@@ -1064,12 +1068,14 @@ def reconstruct_static_prefix(agent: Any, system_message: Optional[str] = None, 
     ):
         return
     rebuild_failed = False
+    prefix_mismatch = False
     try:
         static = build_system_prompt_parts(agent, system_message=system_message)["stable"]
         if static and stored.startswith(static):
             agent._cached_system_prompt_static = static
             agent._static_rebuild_failed_for = None
             return
+        prefix_mismatch = True
     except Exception:
         rebuild_failed = True
         # Panel A2-F2: a failed rebuild must not silently keep serving the old
@@ -1077,7 +1083,16 @@ def reconstruct_static_prefix(agent: Any, system_message: Optional[str] = None, 
         logger.warning("static system-prefix reconstruction failed on %s", log_label, exc_info=True)
     agent._cached_system_prompt_static = None
     agent._static_rebuild_failed_for = stored
-    if rebuild_failed:
+    if prefix_mismatch:
+        # F-D: the exception path was not the only fail-open route - a
+        # rebuild that succeeds but whose tier is not a prefix of the
+        # stored prompt also left the old bytes in place, silently.
+        # Surface the mismatch at WARNING, like the crash path does.
+        logger.warning(
+            "static system-prefix reconstruction mismatch on %s: rebuilt tier is not a prefix of the stored prompt",
+            log_label,
+        )
+    if rebuild_failed or prefix_mismatch:
         # Automator v2, A2-F2 remainder: in RHODIZ product mode a WARNING is
         # not enough — the cached prompt may carry pre-port provenance and
         # every consumer serves ``_cached_system_prompt`` as-is, so the old
@@ -1085,7 +1100,8 @@ def reconstruct_static_prefix(agent: Any, system_message: Optional[str] = None, 
         # the next consumer rebuilds it fresh (through the product gate on
         # the main restore path) instead of serving the stale bytes. Outside
         # product mode the legacy fail-open contract stands: the stored
-        # prompt remains authoritative on a parts-builder crash.
+        # prompt remains authoritative on a parts-builder crash or a prefix
+        # mismatch (F-D).
         try:
             from agent.product_identity import is_rhodiz_product_mode
 
