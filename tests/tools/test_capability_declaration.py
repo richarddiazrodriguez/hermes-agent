@@ -12,6 +12,7 @@ the registry's real pattern, mirroring tests/tools/test_registry.py.
 
 import hashlib
 import json
+from dataclasses import replace
 
 import pytest
 
@@ -328,3 +329,63 @@ class TestSelectionAndDispatch:
         with pytest.raises(CapabilityCorrespondenceError) as excinfo:
             assert_correspondence(reg, decl)
         assert any("b" in d for d in excinfo.value.divergences)
+
+
+def _with_rows(decl, rows):
+    """A declaration carrying *rows* with its digest honestly recomputed over
+    them — the strongest tamper: internally consistent, wrong only against
+    the live registry, so only the per-row content checks can catch it."""
+    digest = hashlib.sha256(json.dumps(
+        [row.to_dict() for row in rows],
+        sort_keys=True, separators=(",", ":"), ensure_ascii=False,
+    ).encode("utf-8")).hexdigest()
+    return replace(decl, rows=tuple(rows), digest=digest)
+
+
+class TestDeclarationContentDrift:
+    """F-B1: the drift check also covers the descriptive content served to
+    the model (description, invocation) and the declaration's own digest."""
+
+    def test_substituted_digest_is_detected(self):
+        reg = ToolRegistry()
+        _register(reg, "a")
+        decl = generate_declaration(reg)
+        tampered = replace(decl, digest="0" * 64)
+        divergences = verify_correspondence(reg, tampered)
+        assert any("digest" in d for d in divergences)
+        with pytest.raises(CapabilityCorrespondenceError):
+            assert_correspondence(reg, tampered)
+
+    def test_false_description_in_served_row_is_detected(self):
+        reg = ToolRegistry()
+        _register(reg, "a", description="La descripción verdadera")
+        decl = generate_declaration(reg)
+        rows = [replace(decl.rows[0], description="Descripción falsa servida")]
+        tampered = _with_rows(decl, rows)
+        divergences = verify_correspondence(reg, tampered)
+        assert any("a" in d and "description changed" in d for d in divergences)
+
+    def test_false_invocation_in_served_row_is_detected(self):
+        reg = ToolRegistry()
+        _register(reg, "a")
+        decl = generate_declaration(reg)
+        assert decl.rows[0].invocation == "a()"
+        rows = [replace(decl.rows[0], invocation="a(falso: string)")]
+        tampered = _with_rows(decl, rows)
+        divergences = verify_correspondence(reg, tampered)
+        assert any("a" in d and "invocation changed" in d for d in divergences)
+
+    def test_registry_description_change_is_detected(self):
+        """Same schema, new registry-side description: the schema fingerprint
+        does not move, yet the drift check must see the description change
+        (the regenerated digest does move — it covers the description)."""
+        reg = ToolRegistry()
+        _register(reg, "doc", description="Descripción original")
+        before = generate_declaration(reg)
+        _register(reg, "doc", description="Descripción cambiada")
+        divergences = verify_correspondence(reg, before)
+        assert any("doc" in d and "description changed" in d for d in divergences)
+        after = generate_declaration(reg)
+        assert after.rows[0].schema_fingerprint == before.rows[0].schema_fingerprint
+        assert after.digest != before.digest
+        assert verify_correspondence(reg, after) == []

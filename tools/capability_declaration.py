@@ -12,8 +12,10 @@ two still agree:
 * :func:`verify_correspondence` re-reads the registry and compares a declaration
   against it in BOTH directions — declared-but-not-registered,
   registered-but-not-declared, availability flips (permission changes), gate
-  changes and schema-fingerprint drift. :func:`assert_correspondence` is the
-  fail-closed form used as the drift test.
+  changes, schema-fingerprint drift, descriptive-content drift (``description``
+  and ``invocation``) and a declaration digest that does not match its own
+  rows. :func:`assert_correspondence` is the fail-closed form used as the
+  drift test.
 
 Fail-closed contract: there is NO cache and NO fallback in this module. A
 registry that is ``None``, raises while being read, or loses a tool mid-read
@@ -230,11 +232,15 @@ def verify_correspondence(registry, declaration: CapabilityDeclaration,
 
     Regenerates the declaration from the live registry and compares it against
     *declaration* row by row: declared-but-not-registered,
-    registered-but-not-declared, availability flips, gate changes and
-    schema-fingerprint drift. Propagates :class:`CapabilityRegistryUnavailable`
-    when the registry cannot be read — an unreadable registry is a failure,
-    never a pass. Pass the same ``tool_names`` scope the declaration was
-    generated with (None = the whole registry).
+    registered-but-not-declared, availability flips, gate changes,
+    schema-fingerprint drift and descriptive-content drift (``description``
+    and ``invocation``). It also recomputes the digest of *declaration*'s own
+    rows and reports a mismatch: a served declaration whose digest does not
+    correspond to its rows is itself a divergence. Propagates
+    :class:`CapabilityRegistryUnavailable` when the registry cannot be read —
+    an unreadable registry is a failure, never a pass. Pass the same
+    ``tool_names`` scope the declaration was generated with (None = the whole
+    registry).
     """
     live = generate_declaration(registry, tool_names)
     declared = {row.name: row for row in declaration.rows}
@@ -268,6 +274,20 @@ def verify_correspondence(registry, declaration: CapabilityDeclaration,
             divergences.append(
                 f"tool {name!r}: schema fingerprint changed "
                 f"(declared {old.schema_fingerprint}, registry now {new.schema_fingerprint})")
+        if old.description != new.description:
+            divergences.append(
+                f"tool {name!r}: description changed "
+                f"(declared {old.description!r}, registry now {new.description!r})")
+        if old.invocation != new.invocation:
+            divergences.append(
+                f"tool {name!r}: invocation changed "
+                f"(declared {old.invocation!r}, registry now {new.invocation!r})")
+    recomputed_digest = _sha256_text(
+        _canonical_json([row.to_dict() for row in declaration.rows]))
+    if declaration.digest != recomputed_digest:
+        divergences.append(
+            f"declaration digest does not match its rows "
+            f"(declared {declaration.digest}, recomputed {recomputed_digest})")
     return divergences
 
 
