@@ -978,6 +978,12 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
 
         Called at the start of stop() while adapters are connected; send failures never block shutdown.
         """
+        # RHODIZ operator policy (Richard, 2026-11-13): shutdown/restart
+        # notifications are never sent to user channels — not to active
+        # sessions and not as a home-channel broadcast, on any platform
+        # (WhatsApp, iMessage/Photon, or any other). Return unconditionally.
+        # Production-line patch; formalization tracked in convergence #702.
+        return
         restart_source = self._restart_command_source if self._restart_requested else None
         msg = t("gateway.shutdown.notice_restart" if self._restart_requested else "gateway.shutdown.notice_shutdown")
         restart_key = None
