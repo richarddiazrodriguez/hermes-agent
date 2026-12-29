@@ -559,7 +559,13 @@ def _read_bridge_control_token(session_path: str) -> str:
     try:
         token_file = Path(session_path).expanduser() / ".bridge-control-token"
         return token_file.read_text(encoding="utf-8").strip()
-    except OSError:
+    except (OSError, UnicodeDecodeError):
+        # UnicodeDecodeError: a non-UTF8 token file is unreadable, so the
+        # docstring's promise holds -- "" and the bridge answers 401
+        # (fail-closed). Deliberate deviation from production, which
+        # catches only OSError: its bridge writes base64url ASCII only,
+        # so the case is theoretical on both sides and the new behaviour
+        # is strictly more fail-closed.
         return ""
 
 
@@ -1445,7 +1451,14 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
                 async with session.post(
                     f"http://127.0.0.1:{self._bridge_port}/react",
                     json={"chatId": bridge_chat_id, "messageId": target, "emoji": emoji},
-                    headers=_bridge_control_headers(str(self._session_path)),
+                    headers={
+                        **(
+                            _bridge_auth_headers(getattr(self, "_bridge_token", "") or "")
+                            if getattr(self, "_bridge_token", "")
+                            else {}
+                        ),
+                        **_bridge_control_headers(str(self._session_path)),
+                    },
                     timeout=aiohttp.ClientTimeout(total=15),
                 ) as resp:
                     if resp.status == 200:
