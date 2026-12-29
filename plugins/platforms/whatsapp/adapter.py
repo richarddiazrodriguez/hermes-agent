@@ -371,6 +371,7 @@ from gateway.platforms.whatsapp_common import WhatsAppBehaviorMixin, apply_web_v
 from gateway.whatsapp_identity import normalize_whatsapp_mention_jid, to_whatsapp_jid
 from gateway.platforms.base import (
     BasePlatformAdapter, SendResult, SUPPORTED_DOCUMENT_TYPES, cache_image_from_url, cache_audio_from_url,
+    _normalize_message_id, _record_merged_message_ids,
 )
 from gateway.platforms.helpers import cancel_task, chat_ordered_work, spoken_mention_clips, voice_mention_gate_enabled
 from gateway.platforms.helpers import bypasses_chat_order
@@ -540,6 +541,34 @@ async def _authenticated_bridge_health(session, base_url: str, token: str, timeo
 _node_probe_tls = threading.local()
 
 
+def _read_bridge_control_token(session_path: str) -> str:
+    """Read the WhatsApp bridge control token from the session directory.
+
+    The bridge owns this credential: it creates/persists it at startup in
+    ``<session>/.bridge-control-token`` (mode 0600, outside the bridge
+    tree). The gateway only reads it -- fresh on every call, so a
+    bridge-side rotation takes effect without a gateway restart. A
+    missing or unreadable file yields an empty string and the bridge
+    answers 401: fail-closed and visible in logs, never silently open.
+    (Production bridge-auth porte, adjudication 2026-12-29: this is the
+    credential the external production bridge ``whatsapp-web`` verifies;
+    the chain's own Bearer token + /auth-proof design above stays in
+    place for the bridge this gateway spawns itself.)
+    """
+    if not session_path:
+        return ""
+    try:
+        token_file = Path(session_path).expanduser() / ".bridge-control-token"
+        return token_file.read_text(encoding="utf-8").strip()
+    except OSError:
+        return ""
+
+
+def _bridge_control_headers(session_path: str) -> Dict[str, str]:
+    token = _read_bridge_control_token(session_path)
+    return {"X-Hermes-Bridge-Token": token} if token else {}
+
+
 def check_whatsapp_requirements() -> bool:
     """
     Check if WhatsApp dependencies are available.
@@ -702,6 +731,10 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
         rr = extra.get("send_read_receipts", False)
         self._send_read_receipts = rr if isinstance(rr, bool) else str(rr or "").strip().lower() in {"1", "true", "yes", "on"}
         self._mention_patterns = self._compile_mention_patterns()
+        # Nivel 4-C (2026-11-15): most recent inbound message id per chat.
+        # Lets add_reaction() target "the message that triggered the current
+        # turn" when the model omits message_id (send_message action='react').
+        self._last_inbound_message_id: Dict[str, str] = {}
         self._message_queue: asyncio.Queue = asyncio.Queue()
         self._bridge_log_fh = self._bridge_log = self._poll_task = self._http_session = None
         self._bridge_token = ""  # loaded in connect(); the session dir may not exist yet
@@ -714,9 +747,30 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
     def _bridge_url(self, path: str) -> str:
         return f"http://127.0.0.1:{self._bridge_port}/{path}"
 
+    def _bridge_headers(self) -> Dict[str, str]:
+        """Control-plane headers for bridge calls (GET /health stays public).
+
+        Production porte (adjudication 2026-12-29): the external
+        production bridge verifies ``X-Hermes-Bridge-Token`` (read fresh
+        from the session directory on every call), while this chain's
+        own ``Authorization: Bearer`` rides the persistent session's
+        default headers. Both travel together; neither replaces the
+        other.
+        """
+        session_path = getattr(self, "_session_path", None)
+        return _bridge_control_headers(str(session_path) if session_path else "")
+
     def _bridge_req(self, method: str, path: str, timeout: float, **kwargs):
         """``session.<method>`` context manager for a bridge endpoint (caller must ``async with``)."""
         import aiohttp
+        # The control-token header is injected HERE, the one chokepoint
+        # every control call of this adapter passes through (/send via
+        # _post_bridge_message, /edit, /send-media, /send-poll,
+        # /send-location, /chat, /messages, /read), read fresh per call
+        # exactly as production's per-call-site ``headers=`` did.
+        headers = {**self._bridge_headers(), **(kwargs.get("headers") or {})}
+        if headers:
+            kwargs["headers"] = headers
         return getattr(self._http_session, method)(self._bridge_url(path), **kwargs, timeout=aiohttp.ClientTimeout(total=timeout))
 
     async def _probe_bridge_health(self) -> tuple[bool, Any]:
@@ -1247,6 +1301,26 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
         except Exception as e:
             return SendResult(success=False, error=str(e))
 
+    async def _post_bridge_message_fresh(self, path: str, payload: dict[str, Any], *, timeout: float) -> SendResult:
+        """``_post_bridge_message`` on a per-call session (foreign-loop safe)."""
+        import aiohttp
+        headers = {
+            **_bridge_auth_headers(getattr(self, "_bridge_token", "") or ""),
+            **self._bridge_headers(),
+        }
+        try:
+            async with aiohttp.ClientSession() as session:
+                async with session.post(
+                    self._bridge_url(path), json=payload, headers=headers,
+                    timeout=aiohttp.ClientTimeout(total=timeout),
+                ) as resp:
+                    if resp.status == 200:
+                        data = await resp.json()
+                        return SendResult(success=True, message_id=data.get("messageId"), raw_response=data)
+                    return SendResult(success=False, error=await resp.text())
+        except Exception as e:
+            return SendResult(success=False, error=str(e))
+
     @_needs_bridge
     async def send(self, chat_id: str, content: str, reply_to: Optional[str] = None, metadata: Optional[dict[str, Any]] = None) -> SendResult:
         """Format markdown for WhatsApp, chunk preserving code blocks, send sequentially."""
@@ -1282,14 +1356,133 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
         except Exception as e:
             return SendResult(success=False, error=str(e))
 
+    # ── Nivel 4-C (2026-11-15): reacciones con criterio ──────────────────
+    # Contract consumed by tools/send_message_tool.py (action='react' /
+    # 'unreact'), which resolves this live adapter and calls these coroutines
+    # with keyword arguments. message_id=None means "the most recent inbound
+    # message in that chat" — during a turn, the message that triggered it
+    # (v1 scope: criterion reactions only ever land on that message). The
+    # bridge's instant 👍 ack stays untouched; WhatsApp keeps one reaction
+    # per account per message, so a criterion reaction replaces the ack on
+    # that message — which is the intended reading order.
+
+    async def add_reaction(
+        self,
+        chat_id: str,
+        emoji: str,
+        message_id: Optional[str] = None,
+    ) -> bool:
+        """Attach an emoji reaction to a message via the bridge /react endpoint."""
+        return await self._react_to_message(chat_id, emoji, message_id)
+
+    async def remove_reaction(
+        self,
+        chat_id: str,
+        message_id: Optional[str] = None,
+    ) -> bool:
+        """Retract this account's reaction from a message (empty emoji)."""
+        return await self._react_to_message(chat_id, "", message_id)
+
+    def _reaction_target(
+        self,
+        chat_id: str,
+        message_id: Optional[str],
+    ) -> Optional[tuple]:
+        """Resolve (bridge_chat_id, target_message_id) for a reaction, or None."""
+        if message_id:
+            return (to_whatsapp_jid(chat_id), str(message_id))
+        tracked = getattr(self, "_last_inbound_message_id", None) or {}
+        if chat_id in tracked:
+            return (chat_id, tracked[chat_id])
+        normalized = to_whatsapp_jid(chat_id)
+        if normalized in tracked:
+            return (normalized, tracked[normalized])
+        # Same chat in another JID form (bare digits vs qualified JID):
+        # fall back to a digits-only comparison over the tracked chats.
+        wanted = "".join(ch for ch in str(chat_id) if ch.isdigit())
+        if wanted:
+            for known_chat, mid in tracked.items():
+                if "".join(ch for ch in known_chat if ch.isdigit()) == wanted:
+                    return (known_chat, mid)
+        return None
+
+    async def _react_to_message(
+        self,
+        chat_id: str,
+        emoji: str,
+        message_id: Optional[str],
+    ) -> bool:
+        if not self._running:
+            return False
+        resolved = self._reaction_target(chat_id, message_id)
+        if not resolved:
+            logger.warning(
+                "[%s] WhatsApp reaction skipped: no target message for chat %s",
+                self.name,
+                chat_id,
+            )
+            return False
+        bridge_chat_id, target = resolved
+        try:
+            import aiohttp
+
+            # Fresh session per call (frente reacciones-criterio,
+            # 2026-11-16): this coroutine is reached from worker threads
+            # that own a DIFFERENT event loop than the one the
+            # persistent _http_session was created on — the rhodiz-core
+            # plugin bridges the turn's reaction decision via
+            # model_tools._run_async, and the gateway turn handler itself
+            # runs under asyncio.to_thread. Using the shared session
+            # from a foreign loop makes aiohttp's timeout machinery
+            # raise "Timeout context manager should be used inside a
+            # task", the exception was swallowed into a False here, and
+            # the reaction never reached the bridge (in production:
+            # every attempt rejected, 2026-11-15 23:19 and 2026-11-16
+            # 11:19). The photon adapter's _sidecar_call documents this
+            # exact hazard and avoids it the same way. Reactions are
+            # rare and the bridge is loopback: a session per call is
+            # cheap and correct from any loop.
+            async with aiohttp.ClientSession() as session:
+                async with session.post(
+                    f"http://127.0.0.1:{self._bridge_port}/react",
+                    json={"chatId": bridge_chat_id, "messageId": target, "emoji": emoji},
+                    headers=_bridge_control_headers(str(self._session_path)),
+                    timeout=aiohttp.ClientTimeout(total=15),
+                ) as resp:
+                    if resp.status == 200:
+                        return True
+                    error = await resp.text()
+                    logger.warning(
+                        "[%s] WhatsApp reaction failed with HTTP %s: %s",
+                        self.name,
+                        resp.status,
+                        error[:200],
+                    )
+                    return False
+        except Exception as exc:
+            logger.warning("[%s] WhatsApp reaction failed: %s", self.name, exc)
+            return False
+
     @_needs_bridge
-    async def _send_media_to_bridge(self, chat_id: str, file_path: str, media_type: str, caption: Optional[str] = None, file_name: Optional[str] = None) -> SendResult:
+    async def _send_media_to_bridge(self, chat_id: str, file_path: str, media_type: str, caption: Optional[str] = None, file_name: Optional[str] = None, fresh_session: bool = False) -> SendResult:
         if not os.path.exists(file_path):
             return SendResult(success=False, error=f"File not found: {file_path}")
         jid = to_whatsapp_jid(chat_id)
         payload: dict[str, Any] = {"chatId": jid, "filePath": file_path, "mediaType": media_type}
         payload.update({k: v for k, v in (("caption", caption), ("fileName", file_name)) if v})
-        result = await self._post_bridge_message("send-media", payload, timeout=120)
+        if fresh_session:
+            # Per-call ClientSession instead of the persistent one:
+            # callers bridged in from foreign event loops (the
+            # rhodiz-core plugin via model_tools._run_async) cannot use
+            # the persistent session — aiohttp raises "Timeout context
+            # manager should be used inside a task" before any I/O.
+            # Same pattern as _react_to_message (2026-11-16). The fresh
+            # session carries BOTH bridge credentials explicitly (the
+            # chain's Bearer and the production control token), since
+            # it does not inherit the persistent session's defaults.
+            result = await self._post_bridge_message_fresh("send-media", payload, timeout=120)
+        else:
+            result = await self._post_bridge_message("send-media", payload, timeout=120)
         if result.success and result.message_id:
             # A later quote of this attachment carries only a thumbnail stub; the bridge's cache
             # knows inbound media only, so index our own sends (the cron-delivered image case).
@@ -1340,13 +1533,56 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
     async def send_video(self, chat_id: str, video_path: str, caption: Optional[str] = None, reply_to: Optional[str] = None, **kwargs) -> SendResult:
         return await self._send_media_to_bridge(chat_id, video_path, "video", caption)
 
+    # -- Nivel 2 (2026-11-15): spoken-script rule for WhatsApp voice replies.
+    # When a voice note comes in, the base adapter auto-TTS path speaks the
+    # reply before sending the text bubble. A WhatsApp voice note must stay
+    # short: speak at most _WA_TTS_MAX_CHARS, cut at a sentence boundary;
+    # never dictate URLs; if nothing speakable remains, return "" so the
+    # base path skips voice and delivers text only (fail-open). The full
+    # reply text still arrives as text bubble(s) via the normal path.
+    _WA_TTS_MAX_CHARS = 600
+    _WA_TTS_MIN_CUT = 200
+    _WA_TTS_URL_RE = re.compile(r"https?://\S+|www\.\S+")
+
+    def prepare_tts_text(self, text: str) -> str:
+        spoken = super().prepare_tts_text(text)
+        if not spoken:
+            return ""
+        spoken = self._WA_TTS_URL_RE.sub("", spoken)
+        spoken = re.sub(r"\s+", " ", spoken).strip()
+        if len(spoken) <= self._WA_TTS_MAX_CHARS:
+            return spoken
+        cut = spoken[: self._WA_TTS_MAX_CHARS]
+        boundary = max(cut.rfind(". "), cut.rfind("! "), cut.rfind("? "))
+        if boundary >= self._WA_TTS_MIN_CUT:
+            return cut[: boundary + 1].strip()
+        space = cut.rfind(" ")
+        if space >= self._WA_TTS_MIN_CUT:
+            return cut[:space].strip()
+        return cut.strip()
+
     async def send_voice(self, chat_id: str, audio_path: str, caption: Optional[str] = None, reply_to: Optional[str] = None,
                          is_voice: Optional[bool] = None, **kwargs) -> SendResult:
         # The bridge turns every "audio" send into a voice note (ptt, transcoded to Opus); a plain
         # audio MEDIA file (is_voice=False: music, a sound effect) goes as a named document instead.
         if is_voice is False:
             return await self.send_document(chat_id, audio_path, caption=caption, reply_to=reply_to)
-        return await self._send_media_to_bridge(chat_id, audio_path, "audio", caption)
+        # Fresh session per call (frente voz-espejo-duplicado,
+        # 2026-11-16): send_voice is reached from foreign event loops —
+        # the rhodiz-core plugin delivers the mirror-mode voice through
+        # model_tools._run_async — where the persistent _http_session
+        # (bound to the gateway loop) makes aiohttp raise "Timeout
+        # context manager should be used inside a task" before any I/O;
+        # _send_media_to_bridge swallowed it into SendResult(success=
+        # False), the plugin fail-opened without its mark, and the base
+        # route then sent voice + duplicate text (production,
+        # 2026-11-16 16:17). Same fix as _react_to_message earlier
+        # today. Voice sends are rare and the bridge is loopback: a
+        # session per call is cheap and correct from any loop,
+        # including the gateway's own.
+        return await self._send_media_to_bridge(
+            chat_id, audio_path, "audio", caption, fresh_session=True
+        )
 
     async def send_document(self, chat_id: str, file_path: str, caption: Optional[str] = None, file_name: Optional[str] = None,
                             reply_to: Optional[str] = None, **kwargs) -> SendResult:
@@ -1358,8 +1594,34 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
         with suppress(Exception):
             import aiohttp
             # ``async with`` — a bare ``await session.post(...)`` leaves the response (and its CLOSE_WAIT socket) alive until GC.
-            async with self._http_session.post(self._bridge_url("typing"), json={"chatId": to_whatsapp_jid(chat_id)}, timeout=aiohttp.ClientTimeout(total=5)):
+            async with self._http_session.post(self._bridge_url("typing"), json={"chatId": to_whatsapp_jid(chat_id)}, headers=self._bridge_headers(), timeout=aiohttp.ClientTimeout(total=5)):
                 pass
+
+    async def stop_typing(self, chat_id: str) -> None:
+        """Stop the typing indicator via the bridge's /typing stop branch.
+
+        The bridge owns the typing session (it starts when an inbound
+        message is queued and, before this change, only fell on a send or
+        on its 600 s hard cap), so the stop has to be requested
+        explicitly; the inherited base-class no-op left reaction-only
+        turns showing "typing..." for minutes (production incident
+        2026-11-16 12:30). Failures are logged at warning here, mirroring
+        the Photon adapter, and never raised into the turn-close path.
+        """
+        if await self._bridge_unavailable():
+            return
+        try:
+            import aiohttp
+
+            async with self._http_session.post(
+                self._bridge_url("typing"),
+                json={"chatId": to_whatsapp_jid(chat_id), "state": "stop"},
+                headers=self._bridge_headers(),
+                timeout=aiohttp.ClientTimeout(total=5)
+            ):
+                pass
+        except Exception as exc:
+            logger.warning("[%s] WhatsApp stop_typing failed: %s", self.name, exc)
 
     async def get_chat_info(self, chat_id: str) -> dict[str, Any]:
         if not self._running or not self._http_session:
@@ -1626,6 +1888,17 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
                 metadata["whatsapp_from_owner"] = True
                 if not body.startswith(_OWNER_REPLY_PREFIX):
                     body = f"{_OWNER_REPLY_PREFIX}{body}"
+            # Nivel 4-C (2026-11-15): track the most recent inbound message
+            # per chat so criterion reactions can target the message that
+            # triggered the current turn (see add_reaction). getattr-with-
+            # default: tests construct the adapter via __new__ (no __init__).
+            _inbound_mid = data.get("messageId")
+            if _inbound_mid and getattr(source, "chat_id", None):
+                _tracked = getattr(self, "_last_inbound_message_id", None)
+                if _tracked is None:
+                    _tracked = self._last_inbound_message_id = {}
+                _tracked[str(source.chat_id)] = str(_inbound_mid)
+
             return MessageEvent(
                 text=body, message_type=msg_type, source=source, raw_message=data, message_id=data.get("messageId"),
                 media_urls=cached_urls, media_types=media_types, media_text_inlined=media_text_inlined, metadata=metadata,
@@ -1723,7 +1996,11 @@ async def _standalone_send(pconfig, chat_id, message, *, thread_id=None, media_f
             async def _post(path, payload, total, error_label=None):
                 """``(messageId, None)`` on 200, else ``(None, error_dict)`` (body read only when labelled)."""
                 url = f"{bridge_url}/{path}"
-                async with session.post(url, json=payload, headers=_bridge_auth_headers(bridge_token),
+                # Production control token rides alongside the chain's
+                # Bearer (adjudication 2026-12-29): the external
+                # production bridge verifies X-Hermes-Bridge-Token.
+                headers = {**_bridge_auth_headers(bridge_token), **_bridge_control_headers(own_session)}
+                async with session.post(url, json=payload, headers=headers,
                                         timeout=aiohttp.ClientTimeout(total=total)) as resp:
                     if resp.status == 200:
                         return (await resp.json()).get("messageId"), None
