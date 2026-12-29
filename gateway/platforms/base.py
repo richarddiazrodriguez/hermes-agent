@@ -2890,12 +2890,30 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
     async def _stop_typing_with_metadata(self, chat_id: str, metadata=None) -> None:
         """Stop typing, forwarding ``metadata`` only if ``stop_typing`` accepts it (Slack AI
         status is per thread, so dropping metadata could clear a sibling thread; introspecting
-        keeps legacy ``stop_typing(chat_id)`` adapters working)."""
-        if metadata and self._accepts_kwarg(
-                self.stop_typing, "metadata", var_kw=True, unknown=False):
-            await self.stop_typing(chat_id, metadata=metadata)
-            return
-        await self.stop_typing(chat_id)
+        keeps legacy ``stop_typing(chat_id)`` adapters working).
+
+        Every gateway stop route funnels through here — turn finalization in
+        ``_process_message_background``, the typing-refresh loop's cleanup,
+        ``interrupt_session_activity``, the runner's post-agent stop, /stop —
+        and several of those callers contain the exception, so this is the
+        one place a failed stop can be guaranteed a trace. A failure is
+        logged at WARNING and re-raised: callers keep their containment and
+        retry semantics exactly as before, but the failure is never silent.
+        (2026-11-16: a reaction-only WhatsApp turn left the typing presence
+        up for 9m36s past the end of the turn with zero log lines; see
+        REACCIONES-20261116/typing-sin-liberar.)
+        """
+        try:
+            if metadata and self._accepts_kwarg(
+                    self.stop_typing, "metadata", var_kw=True, unknown=False):
+                await self.stop_typing(chat_id, metadata=metadata)
+                return
+            await self.stop_typing(chat_id)
+        except Exception as exc:
+            logger.warning(
+                "[%s] stop_typing failed for %s: %s", self.name, chat_id, exc
+            )
+            raise
 
     async def send_multiple_images(
         self, chat_id: str, images: list[tuple[str, str]],
