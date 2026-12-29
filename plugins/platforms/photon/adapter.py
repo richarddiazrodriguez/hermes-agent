@@ -1504,13 +1504,20 @@ class PhotonAdapter(BasePlatformAdapter):
 
     # send_animation: base falls back to send_image (iMessage renders GIFs inline as images).
 
-    async def _sidecar_try(self, path: str, body: dict[str, Any], what: str) -> bool:
-        """Soft-failing sidecar call: True on success, False (debug-logged) on any error."""
+    async def _sidecar_try(self, path: str, body: dict[str, Any], what: str, *, log_level: int = logging.DEBUG) -> bool:
+        """Soft-failing sidecar call: True on success, False (logged) on any error.
+
+        ``log_level`` defaults to debug for every caller except stop_typing:
+        that one passes WARNING (2026-11-16) — the adapter swallows the
+        failure itself, so the shared chokepoint in base.py never sees it,
+        and a failed typing stop must leave a trace, not silence
+        (REACCIONES-20261116/typing-sin-liberar).
+        """
         try:
             await self._sidecar_call(path, body)
             return True
         except Exception as e:
-            logger.debug("[photon] %s failed: %s", what, e)
+            logger.log(log_level, "[photon] %s failed: %s", what, e)
             return False
 
     async def send_typing(self, chat_id: str, metadata=None) -> None:
@@ -1522,7 +1529,7 @@ class PhotonAdapter(BasePlatformAdapter):
 
     async def stop_typing(self, chat_id: str) -> None:
         self._typing_last_sent.pop(chat_id, None)
-        await self._sidecar_try("/typing", {"spaceId": chat_id, "state": "stop"}, "stop_typing")
+        await self._sidecar_try("/typing", {"spaceId": chat_id, "state": "stop"}, "stop_typing", log_level=logging.WARNING)
 
     # -- Reactions (tapbacks). Lifecycle hooks (👀 while processing, 👍/👎 on completion)
     # are opt-in via PHOTON_REACTIONS — noisy on a personal channel.
