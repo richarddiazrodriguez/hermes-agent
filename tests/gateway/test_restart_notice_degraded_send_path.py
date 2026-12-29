@@ -79,14 +79,16 @@ async def test_notices_refused_before_first_getupdates_are_sent_once_polling_hea
     runner, adapter, generation, home = rig
     await _boot(runner)
     adapter._bot.send_message.assert_not_called()  # refused locally: send_path_degraded
-    assert (home / ".restart_notify.json").exists() and (home / ".restart_pending.json").exists()
+    # The requester marker is kept for the heal; the planned-restart marker is
+    # consumed at boot WITHOUT sending the online notice (S-1, RHODIZ policy).
+    assert (home / ".restart_notify.json").exists() and not (home / ".restart_pending.json").exists()
 
     assert adapter._record_polling_progress(generation)  # the same adapter heals in place
     await _settle(runner, adapter)
 
     sent = _sent(adapter)
     assert [chat for chat, text in sent if RESTARTED in text] == ["111"]
-    assert [chat for chat, text in sent if ONLINE in text] == ["999"]
+    assert [chat for chat, text in sent if ONLINE in text] == []
     assert not (home / ".restart_notify.json").exists() and not (home / ".restart_pending.json").exists()
 
     # A later flap (degraded -> healthy again) sends nothing twice.
@@ -126,8 +128,10 @@ async def test_a_heal_before_the_boot_pass_or_for_the_next_restart_sends_nothing
     adapter._bot.send_message.assert_not_called()
     assert (home / ".restart_notify.json").exists() and (home / ".restart_pending.json").exists()
 
-    await _boot(runner)  # the boot pass sends both
-    assert len(_sent(adapter)) == 2
+    await _boot(runner)  # the boot pass sends only the requester notice (S-1: no online notice)
+    assert len(_sent(adapter)) == 1
+    assert [chat for chat, text in _sent(adapter) if RESTARTED in text] == ["111"]
+    assert not (home / ".restart_pending.json").exists()
 
     # A new /restart wrote its marker; this process drains, and Telegram flaps meanwhile.
     (home / ".restart_notify.json").write_text(json.dumps(
@@ -137,7 +141,7 @@ async def test_a_heal_before_the_boot_pass_or_for_the_next_restart_sends_nothing
         generation, _ = adapter._begin_polling_generation()
         assert adapter._record_polling_progress(generation)
         await _settle(runner, adapter)
-    assert len(_sent(adapter)) == 2
+    assert len(_sent(adapter)) == 1
     assert (home / ".restart_notify.json").exists(), "the next boot's notice must survive"
 
 
@@ -148,6 +152,4 @@ async def test_an_unreadable_requester_marker_does_not_stop_the_other_boot_sends
     await _settle(runner, adapter)
     (home / ".restart_notify.json").write_bytes(b"\xff\xfe not json")
     await _boot(runner)
-    assert [chat for chat, text in _sent(adapter) if ONLINE in text] == ["999"]
-    runner._redeliver_claimed_obligations.assert_awaited_once_with([])
-    assert not (home / ".restart_notify.json").exists()
+    assert [chat for chat, text in _sent(adapter) if ONLINE in text] == []

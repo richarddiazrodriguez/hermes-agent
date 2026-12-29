@@ -1,4 +1,4 @@
-"""A planned restart notifies EVERY served profile's home channels, not just the launch profile's.
+"""A planned restart notifies NO served profile's home channels (S-1, RHODIZ policy), not just the launch profile's.
 
 One host process multiplexes every profile, so ``self.config`` — the launch profile's — is not
 the fleet: the owed set and the online notice were both built from it alone, and a secondary
@@ -57,7 +57,7 @@ def multiplex_runner(tmp_path, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_planned_restart_notifies_every_served_profile(multiplex_runner):
+async def test_planned_restart_notifies_no_served_profile(multiplex_runner):
     runner, marker = multiplex_runner
     launch, coder = _adapter(), _adapter()
     runner.adapters[Platform.DISCORD] = launch
@@ -65,32 +65,29 @@ async def test_planned_restart_notifies_every_served_profile(multiplex_runner):
 
     await runner._replay_pending_planned_restart_notification()
 
-    launch.send.assert_awaited_once()
-    coder.send.assert_awaited_once(), "a served profile's home channel is owed the restart notice"
-    assert coder.send.await_args.args[:2] == ("coder-home", ONLINE_NOTICE)
-    assert not marker.exists(), "every owed target was notified — the obligation is discharged"
+    launch.send.assert_not_called()
+    coder.send.assert_not_called(), "a served profile's home channel gets no restart notice either"
+    assert not marker.exists(), "the marker is consumed without sending"
 
 
 @pytest.mark.asyncio
-async def test_marker_survives_until_a_served_profile_is_reachable(multiplex_runner):
-    """A served profile whose platform is down at boot keeps the notice owed for its reconnect."""
+async def test_marker_consumed_even_while_a_served_profile_is_unreachable(multiplex_runner):
+    """No notice is owed, so an unreachable served profile cannot keep the marker alive."""
     runner, marker = multiplex_runner
     launch = _adapter()
     runner.adapters[Platform.DISCORD] = launch
 
     await runner._replay_pending_planned_restart_notification()
 
-    launch.send.assert_awaited_once()
-    assert marker.exists(), "coder's channel was never notified; the marker must not be consumed"
-    delivered = json.loads(marker.read_text(encoding="utf-8"))["delivered_targets"]
-    assert [target for target in delivered if target[0] == "discord"], "the reached target is recorded"
+    launch.send.assert_not_called()
+    assert not marker.exists(), "consumed at the first replay, coder's outage notwithstanding"
 
     coder = _adapter()
     runner._profile_adapters["coder"][Platform.TELEGRAM] = coder
     await runner._replay_pending_planned_restart_notification()
 
-    coder.send.assert_awaited_once()
-    assert launch.send.await_count == 1, "a reached home is never notified twice"
+    coder.send.assert_not_called()
+    launch.send.assert_not_called()
     assert not marker.exists()
 
 
@@ -114,28 +111,14 @@ async def test_private_home_notices_reach_both_bots(multiplex_runner, outcome):
 
     await runner._replay_pending_planned_restart_notification()
 
-    launch.send.assert_awaited_once()
-    coder.send.assert_awaited_once()
-    if outcome == "failure":
-        assert marker.exists(), "the second bot's conversation is still owed its notice"
-        recorded = json.loads(marker.read_text(encoding="utf-8"))["delivered_targets"]
-        assert ["telegram", "8776018003", None] in recorded
-        assert ["coder:telegram", "8776018003", None] not in recorded
-        coder.send.reset_mock()
-        coder.send.return_value = SendResult(success=True, message_id="recovered")
-        await runner._replay_pending_planned_restart_notification()
-        coder.send.assert_awaited_once()
-        launch.send.assert_awaited_once()
+    launch.send.assert_not_called()
+    coder.send.assert_not_called()
     assert not marker.exists()
 
 
 @pytest.mark.asyncio
-async def test_profiles_sharing_one_home_chat_get_one_notice(tmp_path, monkeypatch):
-    """One host process restarting once owes a shared chat ONE notice, not one per profile.
-
-    A single Telegram group as the home channel of both the launch profile and a served profile
-    is a common setup; keyed per profile it received two "Gateway online" messages.
-    """
+async def test_profiles_sharing_one_home_chat_get_no_notice(tmp_path, monkeypatch):
+    """One host process restarting once sends a shared chat NO notice (policy)."""
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     monkeypatch.setattr(gateway_run, "_hermes_home", tmp_path)
     runner = object.__new__(gateway_run.GatewayRunner)
@@ -151,8 +134,8 @@ async def test_profiles_sharing_one_home_chat_get_one_notice(tmp_path, monkeypat
 
     await runner._replay_pending_planned_restart_notification()
 
-    assert launch.send.await_count + coder.send.await_count == 1, "one chat, one restart, one notice"
-    assert not marker.exists(), "the shared chat was reached, so every owed profile is discharged"
+    assert launch.send.await_count + coder.send.await_count == 0, "one chat, one restart, no notice (policy)"
+    assert not marker.exists(), "the marker is consumed without sending"
 
 
 @pytest.mark.asyncio
@@ -210,15 +193,15 @@ async def test_unserved_profile_config_is_pruned_from_the_fan_out(tmp_path, monk
 
 
 @pytest.mark.asyncio
-async def test_a_served_profiles_reconnect_replays_the_owed_notice(multiplex_runner):
-    """A served profile whose bot was down at boot keeps the notice owed "for its reconnect" -- but only
-    the primary reconnect replayed it, so the marker outlived the outage and the notice never went out."""
+async def test_a_served_profiles_reconnect_sends_no_notice(multiplex_runner):
+    """A served profile whose bot was down at boot: its reconnect installs the
+    adapter, and the marker -- already consumed at boot -- sends nothing."""
     import asyncio
 
     runner, marker = multiplex_runner
     runner.adapters[Platform.DISCORD] = _adapter()
-    await runner._replay_pending_planned_restart_notification()  # boot: coder's Telegram is down
-    assert marker.exists()
+    await runner._replay_pending_planned_restart_notification()  # boot: consumed, nothing sent
+    assert not marker.exists()
 
     coder = SimpleNamespace(send_path_degraded=False, has_fatal_error=False, fatal_error_retryable=True,
                             send=AsyncMock(return_value=SendResult(success=True, message_id="n")))
@@ -236,6 +219,5 @@ async def test_a_served_profiles_reconnect_replays_the_owed_notice(multiplex_run
         await asyncio.sleep(0)
 
     assert runner._profile_adapters["coder"][Platform.TELEGRAM] is coder
-    coder.send.assert_awaited_once()
-    assert coder.send.await_args.args[:2] == ("coder-home", ONLINE_NOTICE)
-    assert not marker.exists(), "the owed target was reached on reconnect: the obligation is discharged"
+    coder.send.assert_not_called()
+    assert not marker.exists(), "nothing was owed, so the reconnect sends nothing"

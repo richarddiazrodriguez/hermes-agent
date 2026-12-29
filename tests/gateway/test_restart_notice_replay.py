@@ -1,8 +1,10 @@
-"""Planned-restart online notice survives an offline home-channel transport at boot.
+"""Planned-restart marker is consumed at boot WITHOUT the online notice (S-1).
 
-The ``.restart_pending.json`` marker used to be consumed in ``finally`` even when no live transport
-existed for the home channel, so the "Gateway online" notice was never sent and never replayed.
-See #112109. Runs the real boot pass, marker helpers, home-channel sender and DeliveryTransport.
+RHODIZ no-notice policy (Richard, 2026-11-13): the ``.restart_pending.json``
+replay sends nothing to home channels, on the boot pass or on reconnect --
+the marker is consumed so no "Gateway online" debt survives. (This file
+used to pin the opposite, #112109; the policy supersedes it.) Runs the
+real boot pass and the marker helpers.
 """
 
 import asyncio
@@ -75,7 +77,7 @@ async def _reconnect(runner, platform, adapter):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("live", [False, True], ids=["offline-at-boot-replayed-on-reconnect", "live-at-boot"])
-async def test_planned_restart_notice_reaches_home_channel(boot_notice, live):
+async def test_planned_restart_marker_consumed_without_notice(boot_notice, live):
     runner, marker = boot_notice
     adapter = _adapter()
     if live:
@@ -86,16 +88,19 @@ async def test_planned_restart_notice_reaches_home_channel(boot_notice, live):
     await _boot(runner)
 
     runner._redeliver_claimed_obligations.assert_awaited_once_with([])
+    adapter.send.assert_not_called()
+    assert not marker.exists(), "marker is consumed at boot without sending, live transport or not"
     if not live:
-        adapter.send.assert_not_called()
-        assert marker.exists(), "marker must survive a boot with no live transport"
+        runner._background_tasks = set()
         await _reconnect(runner, Platform.DISCORD, adapter)
-    adapter.send.assert_awaited_once_with("unit-test-home", ONLINE_NOTICE, metadata={"non_conversational": True})
-    assert not marker.exists()
+        adapter.send.assert_not_called()
+        assert not marker.exists()
 
 
 @pytest.mark.asyncio
-async def test_partial_delivery_is_persisted_and_not_repeated(boot_notice):
+async def test_marker_with_prior_partial_delivery_is_consumed_silently(boot_notice):
+    """A marker that already records delivered targets is still just consumed:
+    no target is notified (again or for the first time) under the policy."""
     runner, marker = boot_notice
     telegram, discord = _adapter(), _adapter()
     runner.config.platforms[Platform.TELEGRAM] = PlatformConfig(
@@ -107,23 +112,19 @@ async def test_partial_delivery_is_persisted_and_not_repeated(boot_notice):
         home_channel=HomeChannel(platform=Platform.SLACK, chat_id="muted-home", name="Muted"),
     )
     runner.adapters[Platform.TELEGRAM] = telegram
+    marker.write_text(json.dumps({"delivered_targets": [["telegram", "other-home", "7"]]}), encoding="utf-8")
 
     await _boot(runner)
 
-    telegram.send.assert_awaited_once()
+    telegram.send.assert_not_called()
     discord.send.assert_not_called()
-    assert json.loads(marker.read_text(encoding="utf-8"))["delivered_targets"] == [["telegram", "other-home", "7"]]
-
-    # A fresh process has no in-memory history: dedupe must come from the marker. The opted-out
-    # Slack home is never owed a notice, so Discord's delivery completes the set.
-    recovered = object.__new__(gateway_run.GatewayRunner)
-    recovered.__dict__.update(runner.__dict__)
-    await _reconnect(recovered, Platform.DISCORD, discord)
-
-    discord.send.assert_awaited_once()
-    telegram.send.assert_awaited_once()
     assert not marker.exists()
 
-    # Nothing pending: a later reconnect stays silent.
+    recovered = object.__new__(gateway_run.GatewayRunner)
+    recovered.__dict__.update(runner.__dict__)
+    recovered._background_tasks = set()
     await _reconnect(recovered, Platform.DISCORD, discord)
-    discord.send.assert_awaited_once()
+
+    discord.send.assert_not_called()
+    telegram.send.assert_not_called()
+    assert not marker.exists()

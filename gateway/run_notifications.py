@@ -505,17 +505,29 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
     _planned_restart_notice_lock: Optional[asyncio.Lock] = None
 
     async def _replay_pending_planned_restart_notification(self) -> None:
-        """Send the planned-restart online notice to every home channel still owed one; clear
-        ``.restart_pending.json`` only once all of them were reached.
+        """Consume ``.restart_pending.json`` WITHOUT sending the "Gateway online" notice.
 
-        Runs from the boot pass and again from ``_install_reconnected_adapter``, so a home whose
-        platform was down at boot gets its notice when the platform comes back (#112109). Delivered
-        targets are recorded in the marker so neither a later replay nor the next process (if this
-        one restarts first) notifies a home twice. The lock serializes a boot pass that outlived the
-        restore gate against a concurrent reconnect replay.
+        RHODIZ operator policy (Richard, 2026-11-13): shutdown/restart
+        notifications are never sent to user channels -- not to active
+        sessions and not as a home-channel broadcast, on any platform.
+        Marker map (settled by evidence, correction 2026-12-29): the
+        planned-restart marker exists only to drive this online notice.
+        Its writers are the in-band restart stop in
+        ``gateway/run_shutdown.py`` (``_stop_persist_exit_state``), the
+        CLI restart stamps (``hermes_cli/gateway_windows.py`` and
+        ``hermes_cli/gateway_profile_lifecycle.py``) and
+        ``settle_home_online_notice_debt`` after a delivered goodbye;
+        its only consumers are this replay -- reached from the boot pass
+        (``gateway/run_startup.py``) and from the reconnect replay
+        (``_replay_restart_notices``) -- plus the existence gates
+        ``_planned_restart_notification_pending``. Session/turn
+        resumption does not read it (``resume_pending`` is a separate
+        mechanism), so consuming it here leaves that mechanics intact:
+        the marker is cleared, no home channel is notified, and no
+        "online" debt survives the restart. Production-line patch;
+        formalization tracked in convergence #702.
         """
         from gateway.run import _planned_restart_notification_path
-        from utils import atomic_json_write
 
         self._note_restart_notice_boot()
         if self._planned_restart_notice_lock is None:
@@ -525,24 +537,13 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
             if not path.exists():
                 return
             try:
-                data = json.loads(path.read_text(encoding="utf-8-sig"))
-                delivered = {tuple(target) for target in data.get("delivered_targets", [])}
-                # Owed targets come from config, not live transports: a removed home or an opt-out
-                # (gateway_restart_notification=false) must not keep the marker alive forever.
-                owed = {
-                    _served_notice_target_key(
-                        profile, platform.value, cfg.home_channel.chat_id, cfg.home_channel.thread_id)
-                    for profile, platform, cfg in self._served_home_channel_configs()
-                    if cfg.home_channel and cfg.home_channel.chat_id and cfg.gateway_restart_notification
-                }
-                delivered |= await self._send_home_channel_startup_notifications(skip_targets=delivered)
-                if owed <= delivered:
-                    path.unlink(missing_ok=True)
-                    return
-                data["delivered_targets"] = [list(target) for target in delivered]
-                atomic_json_write(path, data, indent=None)
+                path.unlink(missing_ok=True)
+                logger.info(
+                    "Planned-restart home-channel notice suppressed "
+                    "(RHODIZ no-notice policy); marker consumed without sending"
+                )
             except Exception:
-                logger.warning("Planned-restart notification remains pending", exc_info=True)
+                logger.warning("Planned-restart marker could not be consumed", exc_info=True)
 
     async def _send_home_channel_startup_notifications(
         self, *, skip_targets: Optional[set[tuple[str, str, Optional[str]]]] = None
