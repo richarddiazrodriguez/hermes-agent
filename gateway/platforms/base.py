@@ -1779,7 +1779,7 @@ def merge_pending_message_event(pending_messages: dict[str, MessageEvent], sessi
             )
             if latest_message_id:
                 existing.message_id = latest_message_id
-            if latest_anchor and hasattr(existing, "reply_to_message_id"):
+            if latest_anchor and hasattr(existing, "reply_to_message_id") and not existing._replies_to_message():
                 existing.reply_to_message_id = latest_anchor
             logger.info(
                 "burst merge (pending slot): session %r fused ids %s; anchor %r",
@@ -2493,7 +2493,7 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
             )
             if latest_message_id:
                 existing.message_id = latest_message_id
-            if latest_anchor and hasattr(existing, "reply_to_message_id"):
+            if latest_anchor and hasattr(existing, "reply_to_message_id") and not existing._replies_to_message():
                 existing.reply_to_message_id = latest_anchor
             logger.info(
                 "[%s] burst merge (text batch): key %r fused ids %s; anchor %r",

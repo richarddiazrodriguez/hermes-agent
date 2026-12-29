@@ -405,7 +405,7 @@ class MessageEvent:
         )
         if latest_message_id:
             self.message_id = latest_message_id
-        if latest_anchor and hasattr(self, "reply_to_message_id"):
+        if latest_anchor and hasattr(self, "reply_to_message_id") and not self._replies_to_message():
             self.reply_to_message_id = latest_anchor
 
     def absorb_turn_input(self, other: "MessageEvent") -> None:
