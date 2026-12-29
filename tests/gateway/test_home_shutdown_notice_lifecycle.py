@@ -1,8 +1,15 @@
-"""The home-channel shutdown broadcast stays truthful across restart loops, takeovers and supervisor restarts.
+"""The home-channel shutdown broadcast stays silent across restart loops, takeovers and supervisor restarts.
 
-* A respawn loop posts at most ``restart_loop_guard.max_restarts`` notices, then goes quiet (#60438).
-* A planned ``--replace`` takeover posts none: the replacing gateway serves the home on (#32008).
-* A delivered goodbye owes the next boot a "Gateway online", whatever stopped the gateway (#121937).
+RHODIZ no-notice policy (Richard, 2026-11-13): shutdown/restart notices are
+never sent to user channels, so every lifetime below ends with zero home
+sends, ``_home_shutdown_notice is None`` and no ``.restart_pending.json``
+debt. The respawn-loop tests keep exercising the real ``stop()`` cycles
+(with and without a running home task, with and without a connected
+adapter, and past the stored-history length) that used to drive the
+``restart_loop_guard`` cap: the cap's object was the notices themselves,
+and with the broadcast suppressed unconditionally there is no slot to
+spend and no goodbye to count -- the cycles are the coverage that the
+loop stays quiet on both ends.
 """
 
 import asyncio
@@ -46,27 +53,30 @@ async def _stop_cycle(runner, adapter, *, adapters=None) -> None:
 
 
 @pytest.mark.asyncio
-async def test_supervisor_restart_that_said_goodbye_owes_the_next_boot_a_hello(runner):
+async def test_supervisor_restart_sends_no_goodbye_and_owes_no_hello(runner):
+    """R1/S-1 (panel 2026-12-29): a supervisor restart sends no goodbye and
+    owes no "hello" -- removing the unconditional return in
+    ``_notify_active_sessions_of_shutdown`` makes the sends reappear here."""
     runner, adapter = runner
     await _stop_cycle(runner, adapter)
 
-    assert _home_sends(adapter) == 1
-    assert planned_restart_marker_path().exists()
+    assert _home_sends(adapter) == 0
+    assert runner._home_shutdown_notice is None
+    assert not planned_restart_marker_path().exists()
 
-    # A task running IN the home chat gets the goodbye from the per-session pass instead: still owed.
-    planned_restart_marker_path().unlink()
+    # A task running IN the home chat gets nothing from the per-session pass either.
     agent = MagicMock()
     agent.interrupt.side_effect = lambda *a, **k: runner._running_agents.clear()
     runner._running_agents = {f"agent:main:telegram:dm:{HOME_CHAT}": agent}
     await _stop_cycle(runner, adapter)
-    assert _home_sends(adapter) == 2
-    assert planned_restart_marker_path().exists()
+    assert _home_sends(adapter) == 0
+    assert runner._home_shutdown_notice is None
+    assert not planned_restart_marker_path().exists()
 
-    # Control: a stop that told the home chat nothing owes it nothing.
-    planned_restart_marker_path().unlink()
+    # Control: with the startup-notice opt-out the outcome is the same -- silence.
     runner.config.platforms[Platform.TELEGRAM].gateway_restart_notification = False
     await _stop_cycle(runner, adapter)
-    assert _home_sends(adapter) == 2
+    assert _home_sends(adapter) == 0
     assert not planned_restart_marker_path().exists()
 
 
@@ -88,8 +98,12 @@ async def test_planned_replace_takeover_sends_no_home_notice(runner, monkeypatch
     assert not planned_restart_marker_path().exists()
 
 @pytest.mark.asyncio
-async def test_respawn_loop_caps_home_notices_with_running_home_task(runner):
-    """An active task in the home chat must not bypass the three-notice loop cap."""
+async def test_respawn_loop_sends_no_home_notices_with_running_home_task(runner):
+    """Ten respawns with an active task in the home chat: zero notices.
+
+    This is the loop-cap test's surviving object: the cycles that used to
+    be capped at ``restart_loop_guard.DEFAULT_MAX_RESTARTS`` delivered
+    goodbyes now deliver none at all, in any cycle."""
     runner, adapter = runner
     for _ in range(10):
         agent = MagicMock()
@@ -97,19 +111,22 @@ async def test_respawn_loop_caps_home_notices_with_running_home_task(runner):
         runner._running_agents = {f"agent:main:telegram:dm:{HOME_CHAT}": agent}
         await _stop_cycle(runner, adapter)
 
-    assert _home_sends(adapter) == 3  # restart_loop_guard.DEFAULT_MAX_RESTARTS
+    assert _home_sends(adapter) == 0
+    assert runner._home_shutdown_notice is None
     assert not planned_restart_marker_path().exists()
 
 
 @pytest.mark.asyncio
-async def test_loop_cap_counts_delivered_notices_not_attempts(runner):
-    """A respawn that dies before Telegram connects tells nobody, so it must not spend a slot."""
+async def test_loop_cycles_without_adapter_spend_and_send_nothing(runner):
+    """Alternating dead and live respawns: neither attempts nor deliveries exist to count."""
     runner, adapter = runner
     for _ in range(10):
-        await _stop_cycle(runner, adapter, adapters={})  # no adapter connected: nothing delivered
+        await _stop_cycle(runner, adapter, adapters={})  # no adapter connected
         await _stop_cycle(runner, adapter)
 
-    assert _home_sends(adapter) == 3  # restart_loop_guard.DEFAULT_MAX_RESTARTS delivered goodbyes
+    assert _home_sends(adapter) == 0
+    assert runner._home_shutdown_notice is None
+    assert not planned_restart_marker_path().exists()
 
 
 @pytest.mark.asyncio
@@ -121,8 +138,9 @@ async def test_a_loop_longer_than_the_stored_history_stays_quiet(runner):
     for _ in range(restart_loop_guard._MAX_STORED_BOOTS * 2 + 10):
         await _stop_cycle(runner, adapter)
 
-    assert _home_sends(adapter) == 3  # restart_loop_guard.DEFAULT_MAX_RESTARTS
-    # The last (muted) cycle leaves no "back online" debt behind, so the loop is quiet on both ends.
+    assert _home_sends(adapter) == 0
+    assert runner._home_shutdown_notice is None
+    # No cycle leaves a "back online" debt behind, so the loop is quiet on both ends.
     assert not planned_restart_marker_path().exists()
 
 
