@@ -43,3 +43,30 @@ async def test_send_location_posts_to_bridge_location_endpoint():
     }
 
 
+@pytest.mark.asyncio
+async def test_send_voice_marks_media_as_native_voice():
+    adapter = _make_adapter()
+    adapter._send_media_to_bridge = AsyncMock(
+        return_value=MagicMock(success=True, message_id="voice-msg")
+    )
+
+    result = await adapter.send_voice(
+        "15551234567",
+        "/tmp/rhodiz-reply.wav",
+    )
+
+    assert result.success
+    # fresh_session=True (frente voz-espejo-duplicado, 2026-11-16):
+    # send_voice envía con sesión aiohttp por llamada para ser usable
+    # desde loops ajenos al del gateway (el plugin rhodiz-core lo llama
+    # vía model_tools._run_async); la marca de voz nativa no cambia.
+    # ADAPTACIÓN A LA CADENA (porte 2026-12-29): el tipo de media de la
+    # cadena para la nota de voz es "audio" (su bridge lo convierte en
+    # ptt), donde producción pasaba "voice".
+    adapter._send_media_to_bridge.assert_awaited_once_with(
+        "15551234567",
+        "/tmp/rhodiz-reply.wav",
+        "audio",
+        None,
+        fresh_session=True,
+    )
