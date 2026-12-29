@@ -1656,7 +1656,7 @@ def _normalize_message_id(raw: Any) -> str:
     return ""
 
 
-def _record_merged_message_ids(existing: MessageEvent, incoming: MessageEvent) -> List[str]:
+def _record_merged_message_ids(existing: MessageEvent, incoming: MessageEvent) -> list[str]:
     """Preserve the identity of a message fused into ``existing``.
 
     Burst merges concatenate the incoming text into the surviving
@@ -1670,7 +1670,7 @@ def _record_merged_message_ids(existing: MessageEvent, incoming: MessageEvent) -
 
     Returns the surviving event's full id list after the merge.
     """
-    def _as_id_list(raw: Any) -> List[Any]:
+    def _as_id_list(raw: Any) -> list[Any]:
         # A scalar str/int counts as ONE id; a non-collection value
         # (dict, bytes, set, generator, ...) is ignored as a whole
         # instead of being iterated into fabricated ids.
@@ -1680,7 +1680,7 @@ def _record_merged_message_ids(existing: MessageEvent, incoming: MessageEvent) -
             return list(raw)
         return []
 
-    ids: List[str] = []
+    ids: list[str] = []
     seen: set = set()
 
     def _add(raw: Any) -> None:

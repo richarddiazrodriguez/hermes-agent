@@ -135,7 +135,7 @@ def _llamar_desde_loop_ajeno(adapter, audio_path):
             caja["resultado"] = asyncio.run(
                 adapter.send_voice(chat_id=CHAT_ID, audio_path=str(audio_path))
             )
-        except Exception as exc:  # noqa: BLE001 — el test lo quiere ver
+        except Exception as exc:
             caja["excepcion"] = exc
 
     hilo = threading.Thread(target=_en_hilo)

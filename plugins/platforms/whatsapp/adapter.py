@@ -564,7 +564,7 @@ def _read_bridge_control_token(session_path: str) -> str:
         return ""
 
 
-def _bridge_control_headers(session_path: str) -> Dict[str, str]:
+def _bridge_control_headers(session_path: str) -> dict[str, str]:
     token = _read_bridge_control_token(session_path)
     return {"X-Hermes-Bridge-Token": token} if token else {}
 
@@ -734,7 +734,7 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
         # Nivel 4-C (2026-11-15): most recent inbound message id per chat.
         # Lets add_reaction() target "the message that triggered the current
         # turn" when the model omits message_id (send_message action='react').
-        self._last_inbound_message_id: Dict[str, str] = {}
+        self._last_inbound_message_id: dict[str, str] = {}
         self._message_queue: asyncio.Queue = asyncio.Queue()
         self._bridge_log_fh = self._bridge_log = self._poll_task = self._http_session = None
         self._bridge_token = ""  # loaded in connect(); the session dir may not exist yet
@@ -747,7 +747,7 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
     def _bridge_url(self, path: str) -> str:
         return f"http://127.0.0.1:{self._bridge_port}/{path}"
 
-    def _bridge_headers(self) -> Dict[str, str]:
+    def _bridge_headers(self) -> dict[str, str]:
         """Control-plane headers for bridge calls (GET /health stays public).
 
         Production porte (adjudication 2026-12-29): the external

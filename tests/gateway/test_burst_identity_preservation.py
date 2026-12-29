@@ -105,7 +105,7 @@ class _BaseAdapter(BasePlatformAdapter):
     async def send(self, chat_id, content, reply_to=None, metadata=None):
         return SendResult(success=True)
 
-    async def get_chat_info(self, chat_id: str) -> Dict[str, Any]:
+    async def get_chat_info(self, chat_id: str) -> dict[str, Any]:
         return {}
 
 
@@ -370,7 +370,7 @@ def test_whatsapp_batcher_dos_chats_no_se_fusionan():
 
 
 def test_merge_pending_message_event_preserva_ids_y_unifica_ancla(caplog):
-    pending: Dict[str, MessageEvent] = {}
+    pending: dict[str, MessageEvent] = {}
     first = _event("Primero", ID1)
     pending["s"] = first
     second = _event("Segundo", ID2)
@@ -391,7 +391,7 @@ def test_merge_pending_anexa_el_ancla_entrante_si_su_lista_la_omite():
     # Un productor inconsistente entrega un evento fusionado cuya
     # lista omite su propio ancla: el registro la cierra al final
     # (es su último mensaje), no la pierde.
-    pending: Dict[str, MessageEvent] = {}
+    pending: dict[str, MessageEvent] = {}
     pending["s"] = _event("Primero", ID1)
     second = _event("Segundo", ID3)
     second.merged_message_ids = [ID2]
@@ -419,7 +419,7 @@ def test_merge_pending_album_de_fotos_registra_ids_y_conserva_el_ancla(caplog):
     # Rama foto+foto del slot pendiente: los ids se registran igual
     # que en texto; el ancla NO se mueve (excepción deliberada de los
     # álbumes con media, declarada en el comentario del campo).
-    pending: Dict[str, MessageEvent] = {}
+    pending: dict[str, MessageEvent] = {}
     pending["s"] = _photo_event("Primera", ID1, "a.jpg")
 
     with caplog.at_level(logging.INFO):
@@ -437,7 +437,7 @@ def test_merge_pending_rama_con_media_registra_ids_y_conserva_el_ancla(caplog):
     # registra los ids y conserva el ancla. Su línea de log es una
     # línea DISTINTA de la del álbum y de la de texto: su %r (ancla
     # y sesión) se fija aquí con un ancla con salto de línea.
-    pending: Dict[str, MessageEvent] = {}
+    pending: dict[str, MessageEvent] = {}
     pending["s"] = _event("Mira esto", "M\nFALSA")
 
     with caplog.at_level(logging.INFO):
@@ -461,7 +461,7 @@ def test_merge_pending_log_escapa_el_ancla_con_repr(caplog):
     # línea de log nueva — queda escapado dentro de la línea de la
     # fusión. Con %s este test falla: el ancla se partiría en dos
     # líneas y la forma escapada no aparecería.
-    pending: Dict[str, MessageEvent] = {}
+    pending: dict[str, MessageEvent] = {}
     pending["s"] = _event("Primero", ID1)
     entrante = _event("Segundo", "X\nLINEA-FALSA")
 
@@ -480,7 +480,7 @@ def test_merge_pending_log_escapa_el_ancla_con_repr(caplog):
 def test_merge_pending_lista_entrante_con_el_id_propio_no_lo_duplica():
     # La lista entrante ya contiene el id propio del superviviente:
     # el registro con conjunto no lo duplica ni lo mueve.
-    pending: Dict[str, MessageEvent] = {}
+    pending: dict[str, MessageEvent] = {}
     pending["s"] = _event("Segundo", ID2)
     entrante = _event("Tercero", ID3)
     entrante.merged_message_ids = [ID2, ID3]
@@ -494,7 +494,7 @@ def test_merge_pending_lista_entrante_con_el_id_propio_no_lo_duplica():
 def test_merge_pending_album_log_escapa_el_ancla_con_repr(caplog):
     # La rama foto+foto imprime la MISMA línea con %r: su ancla
     # tampoco puede falsificar líneas (mutante por sitio cazado).
-    pending: Dict[str, MessageEvent] = {}
+    pending: dict[str, MessageEvent] = {}
     pending["s"] = _photo_event("Primera", "P\nFALSA", "a.jpg")
 
     with caplog.at_level(logging.INFO):
@@ -581,7 +581,7 @@ def test_politica_de_ids_del_gateway_cero_bool_float_dict_bytes():
     # — solo str/int son ids, bool excluido, la conversión precede
     # al descarte (el 0 es válido en cualquier posición), un dict o
     # unos bytes como valor completo NO se iteran.
-    pending: Dict[str, MessageEvent] = {}
+    pending: dict[str, MessageEvent] = {}
     pending["s"] = _event("Cero", 0)
     entrante = _event("Bee", "B")
     entrante.merged_message_ids = [True, 1.5, "B"]
@@ -589,14 +589,14 @@ def test_politica_de_ids_del_gateway_cero_bool_float_dict_bytes():
     assert pending["s"].merged_message_ids == ["0", "B"]
     assert pending["s"].message_id == "B"
 
-    pending2: Dict[str, MessageEvent] = {}
+    pending2: dict[str, MessageEvent] = {}
     pending2["s"] = _event("Uno", ID1)
     dictante = _event("Dos", ID2)
     dictante.merged_message_ids = {"k": "v"}
     merge_pending_message_event(pending2, "s", dictante, merge_text=True)
     assert pending2["s"].merged_message_ids == [ID1, ID2]
 
-    pending3: Dict[str, MessageEvent] = {}
+    pending3: dict[str, MessageEvent] = {}
     pending3["s"] = _event("Uno", ID1)
     bytante = _event("Dos", ID2)
     bytante.merged_message_ids = b"AB"
@@ -631,7 +631,7 @@ def test_ancla_entrante_exotica_no_se_lava_a_string():
     # aspecto válido — el ancla superviviente no se mueve y ningún
     # id fabricado entra en la lista.
     for exotico in (True, 1.5, b"AB", {"k": "v"}):
-        pending: Dict[str, MessageEvent] = {}
+        pending: dict[str, MessageEvent] = {}
         pending["s"] = _event("Primero", ID1)
         entrante = _event("Segundo", exotico)
         merge_pending_message_event(pending, "s", entrante, merge_text=True)
@@ -642,7 +642,7 @@ def test_ancla_entrante_exotica_no_se_lava_a_string():
 
 
 def test_ancla_propia_bool_queda_fuera_y_el_ancla_valida_manda():
-    pending: Dict[str, MessageEvent] = {}
+    pending: dict[str, MessageEvent] = {}
     raro = _event("Raro", True)
     pending["s"] = raro
     merge_pending_message_event(pending, "s", _event("Dos", ID2), merge_text=True)
@@ -655,7 +655,7 @@ def test_lista_existente_que_omite_el_id_propio_lo_anexa_en_orden():
     # El id propio del superviviente es el ÚLTIMO de su sub-ráfaga:
     # si su lista ya trae ids y lo omite, se anexa AL FINAL de su
     # segmento, no al frente (que invertiría la llegada).
-    pending: Dict[str, MessageEvent] = {}
+    pending: dict[str, MessageEvent] = {}
     existing = _event("Bee", "B")
     existing.merged_message_ids = ["A", "X"]
     pending["s"] = existing
@@ -668,7 +668,7 @@ def test_reply_to_sigue_al_ancla_cero():
     # Con el ancla normalizada, "0" es una cadena no vacía: el
     # reply_to la sigue (antes el atajo `or` sobre el entero 0 lo
     # trataba como ausente).
-    pending: Dict[str, MessageEvent] = {}
+    pending: dict[str, MessageEvent] = {}
     pending["s"] = _event("Primero", ID1)
     merge_pending_message_event(pending, "s", _event("Cero", 0), merge_text=True)
     fused = pending["s"]
@@ -678,7 +678,7 @@ def test_reply_to_sigue_al_ancla_cero():
 
 
 def test_set_como_valor_completo_del_existente_se_ignora():
-    pending: Dict[str, MessageEvent] = {}
+    pending: dict[str, MessageEvent] = {}
     existing = _event("Uno", ID1)
     existing.merged_message_ids = {"A"}
     pending["s"] = existing
@@ -707,7 +707,7 @@ def test_whatsapp_ancla_entrante_bool_no_se_lava():
 
 
 def test_merge_pending_sin_fusion_no_toca_el_evento():
-    pending: Dict[str, MessageEvent] = {}
+    pending: dict[str, MessageEvent] = {}
     event = _event("Solo", ID1)
     merge_pending_message_event(pending, "s", event, merge_text=True)
     assert pending["s"] is event
@@ -846,7 +846,7 @@ def test_text_batch_aggregator_mensaje_unico_queda_intacto():
 def test_tope_de_ids_por_turno_en_el_productor(caplog):
     # Las ventanas de fusión son temporales y no acotan el conteo:
     # el productor corta la lista a 50 ids y REGISTRA el recorte.
-    pending: Dict[str, MessageEvent] = {}
+    pending: dict[str, MessageEvent] = {}
     pending["s"] = _event("M00", "m00")
     with caplog.at_level(logging.WARNING):
         for i in range(1, 60):
@@ -899,14 +899,14 @@ def test_escalar_como_valor_completo_en_el_helper_del_gateway():
     # La rama escalar de _as_id_list en el productor: un
     # merged_message_ids escalar (str o int) del superviviente
     # cuenta como UN id, nunca como caracteres ni como dígitos.
-    pending: Dict[str, MessageEvent] = {}
+    pending: dict[str, MessageEvent] = {}
     existing = _event("Uno", ID1)
     existing.merged_message_ids = "A"
     pending["s"] = existing
     merge_pending_message_event(pending, "s", _event("Dos", ID2), merge_text=True)
     assert pending["s"].merged_message_ids == ["A", ID1, ID2]
 
-    pending2: Dict[str, MessageEvent] = {}
+    pending2: dict[str, MessageEvent] = {}
     existing2 = _event("Uno", ID1)
     existing2.merged_message_ids = 7
     pending2["s"] = existing2
