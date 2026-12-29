@@ -371,7 +371,6 @@ from gateway.platforms.whatsapp_common import WhatsAppBehaviorMixin, apply_web_v
 from gateway.whatsapp_identity import normalize_whatsapp_mention_jid, to_whatsapp_jid
 from gateway.platforms.base import (
     BasePlatformAdapter, SendResult, SUPPORTED_DOCUMENT_TYPES, cache_image_from_url, cache_audio_from_url,
-    _normalize_message_id, _record_merged_message_ids,
 )
 from gateway.platforms.helpers import cancel_task, chat_ordered_work, spoken_mention_clips, voice_mention_gate_enabled
 from gateway.platforms.helpers import bypasses_chat_order

@@ -44,7 +44,18 @@ def _runner():
 
 
 @pytest.mark.asyncio
-async def test_shutdown_notice_for_secondary_session_uses_its_own_bot():
+async def test_shutdown_notice_for_secondary_session_suppressed_by_policy():
+    """RHODIZ no-notice policy (Richard, 2026-11-13): shutdown/restart notices
+    are NEVER sent to user channels, on any platform.
+
+    Upstream, a secondary profile session's shutdown notice left through that
+    profile's own bot (and never the default bot). Under the policy NO bot
+    sends it: not the secondary profile's own bot, not the bot-less profile's
+    (none), and not the default bot. No home-notice debt is latched either.
+    Removing the unconditional return in
+    ``_notify_active_sessions_of_shutdown`` makes this test fail (the
+    upstream send through the secondary bot reappears).
+    """
     r = _runner()
     r._running_agents["agent:sec:telegram:dm:42"] = object()
     r._running_agents["agent:nobot:telegram:dm:43"] = object()
@@ -52,9 +63,9 @@ async def test_shutdown_notice_for_secondary_session_uses_its_own_bot():
 
     await r._notify_active_sessions_of_shutdown()
 
-    assert r._profile_adapters["sec"][Platform.TELEGRAM].sent == ["42"]
-    # The default bot never speaks for a secondary session — not even one whose bot is down.
+    assert r._profile_adapters["sec"][Platform.TELEGRAM].sent == []
     assert r.adapters[Platform.TELEGRAM].sent == []
+    assert r._home_shutdown_notice is None
 
 
 @pytest.mark.asyncio
@@ -177,13 +188,18 @@ def _home_config(platform: Platform, chat_id: str, *, notify: bool = True) -> Ga
 
 
 @pytest.mark.asyncio
-async def test_shutdown_notice_reaches_every_served_profiles_home_channel(monkeypatch):
-    """The home-channel shutdown broadcast covers EVERY served profile, through its own bot.
+async def test_shutdown_notice_reaches_no_served_profiles_home_channel_under_policy(monkeypatch):
+    """RHODIZ no-notice policy (Richard, 2026-11-13): the home-channel
+    shutdown broadcast is NEVER sent, to any served profile.
 
-    ``self.adapters``/``self.config`` are the launch profile's alone, so a served profile's home
-    channel never heard the gateway was going down (#118233). Two bots with the same positive
-    Telegram id are two private conversations: both are owed a notice. A served profile's own
-    ``gateway_restart_notification=false`` opt-out is honoured from ITS config.
+    Upstream, the broadcast covered EVERY served profile through its own bot
+    (#118233), honouring each profile's own opt-out. Under the policy every
+    served profile's home channel gets nothing — whether its config opted in
+    or out — and no home-notice debt is latched. The served profiles' home
+    configs below remain fully configured, so the suppression is the
+    policy's, not a missing-config artefact. Removing the unconditional
+    return in ``_notify_active_sessions_of_shutdown`` makes this test fail
+    (the upstream sends to the default and ``sec`` homes reappear).
     """
     monkeypatch.setattr("gateway.drain_control.drain_notification_suppressed", lambda: False)
     r = _runner()
@@ -198,6 +214,7 @@ async def test_shutdown_notice_reaches_every_served_profiles_home_channel(monkey
 
     await r._notify_active_sessions_of_shutdown()
 
-    assert r.adapters[Platform.TELEGRAM].sent == ["8776018003"]
-    assert r._profile_adapters["sec"][Platform.TELEGRAM].sent == ["8776018003"], "own bot, own conversation"
-    assert r._profile_adapters["quiet"][Platform.DISCORD].sent == [], "served profile's opt-out is its own"
+    assert r.adapters[Platform.TELEGRAM].sent == []
+    assert r._profile_adapters["sec"][Platform.TELEGRAM].sent == []
+    assert r._profile_adapters["quiet"][Platform.DISCORD].sent == []
+    assert r._home_shutdown_notice is None

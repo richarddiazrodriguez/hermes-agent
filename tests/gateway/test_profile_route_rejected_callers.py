@@ -52,7 +52,16 @@ def test_title_cased_served_profile_still_resolves(homes):
 
 
 @pytest.mark.asyncio
-async def test_shutdown_notice_skips_only_the_unserved_profile_chat(homes):
+async def test_shutdown_notice_suppressed_for_served_and_unserved_profile_chats(homes):
+    """RHODIZ no-notice policy (Richard, 2026-11-13): shutdown notices are
+    NEVER sent to user channels. Upstream, the notice pass skipped only the
+    unserved (ghost) profile's chat and still delivered to the served one;
+    under the policy neither chat receives anything and no home-notice debt
+    is latched. Both sessions' persisted origins remain in the store — the
+    policy suppresses the send, not the session bookkeeping. Removing the
+    unconditional return in ``_notify_active_sessions_of_shutdown`` makes
+    this test fail (the upstream send to the served chat reappears).
+    """
     runner, adapter = make_restart_runner()
     runner.config.multiplex_profiles = True
     runner._primary_profile_name = "default"
@@ -68,7 +77,9 @@ async def test_shutdown_notice_skips_only_the_unserved_profile_chat(homes):
 
     await runner._notify_active_sessions_of_shutdown()
 
-    assert [call.args[0] for call in adapter.send.await_args_list] == ["ok-chat"]
+    assert [call.args[0] for call in adapter.send.await_args_list] == []
+    assert runner._home_shutdown_notice is None
+    assert {entry.origin.chat_id for entry in runner.session_store._entries.values()} == {"ghost-chat", "ok-chat"}
 
 
 @pytest.mark.asyncio
