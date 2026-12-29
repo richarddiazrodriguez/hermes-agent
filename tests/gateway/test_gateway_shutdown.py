@@ -183,6 +183,18 @@ def test_post_interrupt_grace_only_shortens_unexpected_signal_shutdown(
 
 @pytest.mark.asyncio
 async def test_in_chat_restart_skips_home_shutdown_even_with_active_session():
+    """RHODIZ no-notice policy (Richard, 2026-11-13): shutdown/restart notices
+    are NEVER sent to user channels, on any platform.
+
+    Upstream, an in-chat /restart sent the restart notice to the requester's
+    active session and skipped only the home-channel broadcast. Under the
+    policy the whole notification pass is suppressed: the active session
+    gets nothing, the home channel gets nothing, and no home-notice debt
+    (``_home_shutdown_notice == "sent"``) is latched, so the next boot owes
+    no "Gateway online" for this stop. Removing the unconditional return in
+    ``_notify_active_sessions_of_shutdown`` makes this test fail (the
+    upstream single send to the active session reappears).
+    """
     runner, adapter = make_restart_runner()
     source = make_restart_source(thread_id="42")
     session_key = build_session_key(source)
@@ -200,11 +212,8 @@ async def test_in_chat_restart_skips_home_shutdown_even_with_active_session():
 
     await runner._notify_active_sessions_of_shutdown()
 
-    assert len(adapter.sent_calls) == 1
-    chat_id, message, metadata = adapter.sent_calls[0]
-    assert chat_id == source.chat_id
-    assert "Hermes is restarting" in message
-    assert metadata["telegram_reply_to_message_id"] == "restart-command"
+    assert adapter.sent_calls == []
+    assert runner._home_shutdown_notice is None
 
 
 @pytest.mark.asyncio

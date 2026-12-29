@@ -131,18 +131,37 @@ class _KilledDuringDrain(Exception):
 
 
 @pytest.mark.asyncio
-async def test_a_process_killed_during_drain_still_owes_hello_and_spends_its_slot(runner, monkeypatch):
-    """The goodbye is out before the drain; a lifetime that ends there must already have recorded it."""
+async def test_a_process_killed_during_drain_owes_no_hello_and_spends_no_slot(runner, monkeypatch):
+    """RHODIZ no-notice policy (Richard, 2026-11-13): no goodbye is ever sent,
+    so a lifetime that ends mid-drain owes no "hello" and spends no loop slot.
+
+    Marker semantics, settled by evidence: ``.restart_pending.json`` is only
+    written by ``settle_home_online_notice_debt`` when a home goodbye was
+    actually DELIVERED (``_home_shutdown_notice == "sent"``). Under the
+    policy the outcome stays None, so the suppressed pass creates no marker
+    — and no consumer depends on one appearing: the boot replay
+    (``_replay_pending_planned_restart_notification``) and the reconnect
+    replay (``_schedule_restart_notice_replay``) are existence-gated and
+    no-op when it is absent. The marker's other writers (CLI restart,
+    in-band restart in ``_stop_persist_exit_state``) are untouched by the
+    policy porte. Removing the unconditional return in
+    ``_notify_active_sessions_of_shutdown`` makes this test fail (goodbyes
+    reappear, the marker is written, loop slots are spent).
+    """
     from gateway.run import GatewayRunner
     runner, adapter = runner
 
     async def _killed(*_a, **_k):
         raise _KilledDuringDrain
     monkeypatch.setattr(GatewayRunner, "_stop_drain_active_work", _killed)
+    planned_restart_marker_path().unlink(missing_ok=True)
     for respawn in range(8):
         with pytest.raises(_KilledDuringDrain):
             await _stop_cycle(runner, adapter)
         if respawn == 0:
-            assert planned_restart_marker_path().exists()  # the delivered goodbye is owed a hello
+            # No delivered goodbye -> no "back online" debt is recorded.
+            assert not planned_restart_marker_path().exists()
 
-    assert _home_sends(adapter) == 3  # restart_loop_guard.DEFAULT_MAX_RESTARTS
+    assert _home_sends(adapter) == 0
+    assert not planned_restart_marker_path().exists()
+    assert runner._home_shutdown_notice is None

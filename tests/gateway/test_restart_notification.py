@@ -305,7 +305,15 @@ async def test_send_restart_notification_logs_warning_on_sendresult_failure(
 
 
 @pytest.mark.asyncio
-async def test_shutdown_notifications_use_cached_live_thread_source_when_origin_missing():
+async def test_shutdown_notifications_suppressed_despite_cached_live_thread_source():
+    """RHODIZ no-notice policy (Richard, 2026-11-13): no shutdown notice is
+    sent even when the session's live thread source is resolvable from the
+    cache (the upstream path this test used to exercise). The cache lookup
+    itself is untouched by the policy — only the send is suppressed.
+    Removing the unconditional return in
+    ``_notify_active_sessions_of_shutdown`` makes this test fail (the
+    upstream send to the cached thread target reappears).
+    """
     runner, adapter = make_restart_runner()
     source = make_restart_source(chat_id="parent-42", chat_type="group", thread_id="topic-7")
     session_key = build_session_key(source)
@@ -317,18 +325,23 @@ async def test_shutdown_notifications_use_cached_live_thread_source_when_origin_
 
     await runner._notify_active_sessions_of_shutdown()
 
-    adapter.send.assert_awaited_once()
-    chat_id, message = adapter.send.await_args.args
-    assert chat_id == "parent-42"
-    assert message
-    assert adapter.send.await_args.kwargs == {"metadata": {"thread_id": "topic-7", "_interim_send": True}}
+    adapter.send.assert_not_awaited()
+    # Non-send mechanics survive the policy: the cached live source still
+    # resolves for the session.
+    assert runner._get_cached_session_source(session_key) == source
 
 
 @pytest.mark.asyncio
-async def test_shutdown_home_channel_broadcast_carries_interim_marker():
-    """Active-chat and home-channel shutdown sends are interim sends (#98432): a
-    stream-is-the-message adapter must not seal an in-flight answer with the advisory,
-    including when the home channel has no thread routing metadata."""
+async def test_shutdown_home_channel_broadcast_suppressed_by_policy():
+    """RHODIZ no-notice policy (Richard, 2026-11-13): the home-channel
+    shutdown broadcast is never sent — and neither is the active-chat
+    notice — so there is no interim send for a stream-is-the-message
+    adapter to seal an in-flight answer with (upstream #98432 mechanics
+    are moot under the policy). No home-notice debt is latched either.
+    Removing the unconditional return in
+    ``_notify_active_sessions_of_shutdown`` makes this test fail (the
+    upstream sends to active-42 and home-42 reappear).
+    """
     runner, adapter = make_restart_runner()
     source = make_restart_source(chat_id="active-42", chat_type="dm")
     session_key = build_session_key(source)
@@ -344,10 +357,8 @@ async def test_shutdown_home_channel_broadcast_carries_interim_marker():
 
     await runner._notify_active_sessions_of_shutdown()
 
-    targets = [c.args[0] for c in adapter.send.await_args_list]
-    assert targets == ["active-42", "home-42"]
-    for call in adapter.send.await_args_list:
-        assert call.kwargs["metadata"]["_interim_send"] is True
+    adapter.send.assert_not_awaited()
+    assert runner._home_shutdown_notice is None
 
 
 @pytest.mark.asyncio
