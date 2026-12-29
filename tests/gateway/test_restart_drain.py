@@ -662,8 +662,11 @@ async def test_posix_detached_restart_logs_helper_output_and_exit_status(monkeyp
 
 
 @pytest.mark.asyncio
-async def test_shutdown_notification_uses_persisted_origin_for_colon_ids():
-    """Shutdown notifications should route from persisted origin, not reparsed keys."""
+async def test_shutdown_notification_suppressed_despite_persisted_origin_for_colon_ids():
+    """RHODIZ no-notice policy (Richard, 2026-11-13): shutdown notifications are
+    never sent to user channels, so the persisted origin of a colon-id session
+    routes nothing. The persisted-origin entry stays intact (the policy
+    suppresses the send, not the session store)."""
     runner, adapter = make_restart_runner()
     adapter.send = AsyncMock()
     source = make_restart_source(chat_id="!room123:example.org", chat_type="group")
@@ -685,16 +688,21 @@ async def test_shutdown_notification_uses_persisted_origin_for_colon_ids():
 
     await runner._notify_active_sessions_of_shutdown()
 
-    assert adapter.send.await_count == 1
+    assert adapter.send.await_count == 0
+    # Non-send coverage kept: the persisted origin is still the stored one.
+    assert runner.session_store._entries[session_key].origin is source
+    # No goodbye was delivered, so no home-notice debt is latched.
+    assert runner._home_shutdown_notice is None
 
 
 @pytest.mark.asyncio
-async def test_drain_suppress_skips_home_channel_keeps_session_ping(tmp_path, monkeypatch):
-    """A suppress_notification drain marker mutes ONLY the home-channel broadcast.
-
-    The per-active-session interrupt ping MUST still fire (it carries the
-    "your task was interrupted, message me to resume" hint). This is the core
-    drain-notification-suppression contract.
+async def test_drain_suppress_mutes_home_and_session_notices_under_policy(tmp_path, monkeypatch):
+    """Upstream, a suppress_notification drain marker muted ONLY the home-channel
+    broadcast and the per-active-session ping still fired. Under the RHODIZ
+    no-notice policy (Richard, 2026-11-13) that ping is itself a shutdown
+    notification to a user channel (an adapter.send carrying the shutdown
+    notice), so the policy mutes it too: zero sends, to the session chat and
+    to the home channel alike. The drain marker itself is untouched.
     """
     from gateway.config import HomeChannel, Platform
     import gateway.drain_control as dc
@@ -716,13 +724,13 @@ async def test_drain_suppress_skips_home_channel_keeps_session_ping(tmp_path, mo
 
     await runner._notify_active_sessions_of_shutdown()
 
-    # Exactly one send — the active-session ping to chat 999. The home-channel
-    # broadcast to home-42 was suppressed.
-    assert len(adapter.sent_calls) == 1
-    sent_chat_ids = {chat_id for chat_id, _content, _meta in adapter.sent_calls}
-    assert "999" in sent_chat_ids
-    assert "home-42" not in sent_chat_ids
-    assert "shutting down" in adapter.sent[0]
+    # Zero sends under the policy: neither the active-session ping to chat
+    # 999 nor the home-channel broadcast to home-42 fires.
+    assert adapter.sent_calls == []
+    assert adapter.sent == []
+    assert runner._home_shutdown_notice is None
+    # Non-send coverage kept: the drain marker still reads as suppressing.
+    assert dc.drain_notification_suppressed() is True
 
 
 

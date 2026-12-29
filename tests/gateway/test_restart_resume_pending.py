@@ -1010,7 +1010,9 @@ async def test_warmup_disabled_by_nonpositive_timeout(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_restart_notifies_home_channel_even_without_active_sessions():
+async def test_restart_sends_no_home_channel_notification_without_active_sessions():
+    """RHODIZ no-notice policy (Richard, 2026-11-13): even with no active
+    sessions, a restart sends no notification to the home channel."""
     runner, adapter = make_restart_runner()
     runner._restart_requested = True
     runner.config.platforms[Platform.TELEGRAM].home_channel = HomeChannel(
@@ -1021,12 +1023,16 @@ async def test_restart_notifies_home_channel_even_without_active_sessions():
 
     await runner._notify_active_sessions_of_shutdown()
 
-    assert len(adapter.sent) == 1
-    assert "restarting" in adapter.sent[0] and "Send any message" in adapter.sent[0]
+    assert adapter.sent == []
+    assert adapter.sent_calls == []
+    assert runner._home_shutdown_notice is None
 
 
 @pytest.mark.asyncio
-async def test_restart_home_channel_notification_not_deduped_across_threads():
+async def test_restart_notifications_suppressed_for_home_and_threaded_session():
+    """RHODIZ no-notice policy (Richard, 2026-11-13): the threaded active
+    session and the home channel on the same chat both receive nothing, so
+    the upstream cross-thread dedup question no longer arises."""
     runner, adapter = make_restart_runner()
     runner._restart_requested = True
     session_key = "agent:main:telegram:group:999"
@@ -1048,9 +1054,9 @@ async def test_restart_home_channel_notification_not_deduped_across_threads():
 
     await runner._notify_active_sessions_of_shutdown()
 
-    assert len(adapter.sent) == 2
-    assert adapter.sent_calls[0][2] == {"thread_id": "topic-7", "_interim_send": True}
-    assert adapter.sent_calls[1][2] == {"_interim_send": True}
+    assert adapter.sent == []
+    assert adapter.sent_calls == []
+    assert runner._home_shutdown_notice is None
 
 
 # ---------------------------------------------------------------------------
