@@ -188,6 +188,24 @@ class MessageEvent:
     # The voice model spoke the reply (its own summary): adapters neither read it aloud again
     # (classic auto-TTS would talk over that summary) nor post it unless mirrored.
     voice_reply_consumed: bool = False
+    # Ids of every message fused into this event by a burst merge
+    # (adapter text batching, busy-text debounce, pending-slot merge),
+    # in arrival order, including this event's own original id. Empty
+    # when no merge happened. ``message_id`` remains the single anchor
+    # of the fused turn — the LAST message of the burst, consistently
+    # across TEXT merge sites (media-album merges in the pending slot
+    # record their ids here too but deliberately keep their existing
+    # anchor) — while consumers that owe a per-message effect (e.g.
+    # the rhodiz-core plugin applying the turn's reaction) read this
+    # list so no fused message loses its identity. Appended after the
+    # last init field to preserve positional construction
+    # compatibility (production placed it after
+    # ``allow_gateway_control``, the last init field of its tree).
+    # (RHODIZ patch hermes-gateway-rafaga-identidad-20261119: merges
+    # used to discard every id but the anchor's in silence, so the
+    # dropped messages could not be reacted to, quoted, or told apart
+    # downstream.)
+    merged_message_ids: list[str] = field(default_factory=list)
 
     # Process-local admission receipt, never routing metadata or execution acknowledgement.
     _gateway_accepted: bool = field(default=False, init=False, repr=False, compare=False)
@@ -370,8 +388,25 @@ class MessageEvent:
         self.allow_gateway_control = self.allow_gateway_control and other.allow_gateway_control
         self.absorb_reply_expected(other)
         self.absorb_reply_context(other)  # reply_to_* stays the quote; answers anchor on message_id
-        if (latest_message_id := getattr(other, "message_id", None)) is not None:
-            self.message_id = str(latest_message_id)
+        # Preserve the fused message's identity BEFORE the anchor
+        # moves to it (RHODIZ patch
+        # hermes-gateway-rafaga-identidad-20261119). Lazy import: this
+        # module is imported by gateway.platforms.base, so the shared
+        # registry helpers cannot be imported at module level here.
+        from gateway.platforms.base import (
+            _normalize_message_id,
+            _record_merged_message_ids,
+        )
+
+        _record_merged_message_ids(self, other)
+        latest_message_id = _normalize_message_id(getattr(other, "message_id", None))
+        latest_anchor = latest_message_id or _normalize_message_id(
+            getattr(other, "reply_to_message_id", None)
+        )
+        if latest_message_id:
+            self.message_id = latest_message_id
+        if latest_anchor and hasattr(self, "reply_to_message_id"):
+            self.reply_to_message_id = latest_anchor
 
     def absorb_turn_input(self, other: "MessageEvent") -> None:
         """One turn now carries *other*'s input too. A turn merged from two senders has no single

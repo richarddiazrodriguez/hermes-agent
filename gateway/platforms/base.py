@@ -1623,6 +1623,107 @@ class EphemeralReply(str):
         return str.__str__(self)
 
 
+# Hard cap on the ids one fused turn can carry: the burst windows are
+# temporal, and a temporal window does not bound HOW MANY messages
+# fit inside it. Without a count cap, a flooding sender amplifies one
+# turn into an unbounded reaction fan-out (one platform call per id)
+# downstream. 50 is far beyond any human burst; anything past it is
+# dropped AND logged, never silently. (Panel repetition, security
+# lens, 2026-11-19.) The consumer (rhodiz-core plugin) applies the
+# same cap to its reaction fan-out.
+_MAX_MERGED_MESSAGE_IDS = 50
+
+
+def _normalize_message_id(raw: Any) -> str:
+    """Canonical form of a message id, or "" if it is not a valid id.
+
+    THE normalization policy for burst identity, shared by every
+    merge site in this patch and mirrored by the consumer (the
+    rhodiz-core plugin's _normalizar_id_mensaje): only str and int
+    are message ids — bool is excluded (True/False never name a
+    message), conversion happens BEFORE discarding (the int 0 is a
+    valid id, "0"), and any other type (float, bytes, dict, ...)
+    is dropped instead of being laundered through str() into a
+    valid-looking string. The policy applies to EVERY position:
+    the recorded id list AND the surviving event's anchor fields —
+    an exotic anchor is never str()-converted into place.
+    (RHODIZ patch hermes-gateway-rafaga-identidad-20261119.)
+    """
+    if isinstance(raw, bool) or raw is None:
+        return ""
+    if isinstance(raw, (str, int)):
+        return str(raw).strip()
+    return ""
+
+
+def _record_merged_message_ids(existing: MessageEvent, incoming: MessageEvent) -> List[str]:
+    """Preserve the identity of a message fused into ``existing``.
+
+    Burst merges concatenate the incoming text into the surviving
+    event and used to drop the incoming ``message_id`` in silence: the
+    fused message could not be reacted to, quoted, or told apart
+    downstream. Every merge site now records the ids of ALL fused
+    messages, in arrival order, on ``existing.merged_message_ids``
+    (the surviving event's own id first, then the incoming event's
+    ids), and the caller logs the merge — no fusion is silent.
+    (RHODIZ patch hermes-gateway-rafaga-identidad-20261119.)
+
+    Returns the surviving event's full id list after the merge.
+    """
+    def _as_id_list(raw: Any) -> List[Any]:
+        # A scalar str/int counts as ONE id; a non-collection value
+        # (dict, bytes, set, generator, ...) is ignored as a whole
+        # instead of being iterated into fabricated ids.
+        if isinstance(raw, (str, int)) and not isinstance(raw, bool):
+            return [raw]
+        if isinstance(raw, (list, tuple)):
+            return list(raw)
+        return []
+
+    ids: List[str] = []
+    seen: set = set()
+
+    def _add(raw: Any) -> None:
+        mid = _normalize_message_id(raw)
+        if mid and mid not in seen:
+            seen.add(mid)
+            ids.append(mid)
+
+    for raw in _as_id_list(getattr(existing, "merged_message_ids", None)):
+        _add(raw)
+    # The surviving event's own id closes its own segment: it is the
+    # LAST message of its sub-burst, so it appends after the ids its
+    # recorded list already carries (front-inserting it would invert
+    # arrival order when the list omits it). Its field is also
+    # canonicalized in place (0 -> "0", " X " -> "X"); an exotic own
+    # id has no valid replacement and stays out of the list.
+    own = _normalize_message_id(getattr(existing, "message_id", None))
+    if own:
+        existing.message_id = own
+    _add(getattr(existing, "message_id", None))
+    incoming_ids = _as_id_list(getattr(incoming, "merged_message_ids", None))
+    if not incoming_ids:
+        single = _normalize_message_id(getattr(incoming, "message_id", None))
+        if single:
+            incoming_ids = [single]
+    for raw in incoming_ids:
+        _add(raw)
+    # The incoming event's own anchor closes its burst: even if a
+    # producer handed over a fused list that omits it, the anchor is
+    # the incoming event's last message and belongs at the end.
+    _add(getattr(incoming, "message_id", None))
+    if len(ids) > _MAX_MERGED_MESSAGE_IDS:
+        dropped = len(ids) - _MAX_MERGED_MESSAGE_IDS
+        ids = ids[:_MAX_MERGED_MESSAGE_IDS]
+        logger.warning(
+            "burst merge: fused id list truncated at %d ids; "
+            "dropped %d fused ids past the cap",
+            _MAX_MERGED_MESSAGE_IDS, dropped,
+        )
+    existing.merged_message_ids = ids
+    return ids
+
+
 def merge_pending_message_event(pending_messages: dict[str, MessageEvent], session_key: str,
                                 event: MessageEvent, *, merge_text: bool = False) -> None:
     """Store or merge a pending event: photo bursts/albums merge into the queued event so the next
@@ -1655,6 +1756,11 @@ def merge_pending_message_event(pending_messages: dict[str, MessageEvent], sessi
             elif existing_type == MessageType.TEXT and event.message_type != MessageType.TEXT:
                 existing.message_type = event.message_type
             existing.forget_pending_stt()
+            _fused_ids = _record_merged_message_ids(existing, event)
+            logger.info(
+                "burst merge (pending slot): session %r fused ids %s; anchor %r",
+                session_key, _fused_ids, existing.message_id,
+            )
             return
         both_text = existing_type == MessageType.TEXT and event.message_type == MessageType.TEXT
         if merge_text and both_text:
@@ -1662,6 +1768,23 @@ def merge_pending_message_event(pending_messages: dict[str, MessageEvent], sessi
                 existing.text = _append_text(existing.text, event.text)
             existing.absorb_turn_input(event)
             existing.absorb_reply_context(event)
+            _fused_ids = _record_merged_message_ids(existing, event)
+            # Anchor unification: a fused TEXT turn anchors to its LAST
+            # message, exactly as the busy-text debounce does (before
+            # this patch the pending-slot merge kept the older event's
+            # anchor, so the two text paths disagreed).
+            latest_message_id = _normalize_message_id(getattr(event, "message_id", None))
+            latest_anchor = latest_message_id or _normalize_message_id(
+                getattr(event, "reply_to_message_id", None)
+            )
+            if latest_message_id:
+                existing.message_id = latest_message_id
+            if latest_anchor and hasattr(existing, "reply_to_message_id"):
+                existing.reply_to_message_id = latest_anchor
+            logger.info(
+                "burst merge (pending slot): session %r fused ids %s; anchor %r",
+                session_key, _fused_ids, existing.message_id,
+            )
             return
     pending_messages[session_key] = event
 
@@ -2352,6 +2475,30 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
                 existing.media_text_inlined = pad_inline_flags(existing) + pad_inline_flags(event)
                 existing.extend_media(event)
             existing.absorb_turn_input(event)
+            # Preserve the fused message's identity and move the anchor
+            # to it: the burst's anchor is the LAST message, consistent
+            # with the shared busy-text debounce (before this patch this
+            # batcher kept the FIRST message's id and dropped the fused
+            # ones in silence). This shared batcher is the chain's
+            # successor of both production merge sites it replaces —
+            # the WhatsApp adapter's own text batcher and
+            # helpers.TextBatchAggregator.enqueue, whose (platform,
+            # sender) sub-key lives on in ``_text_batch_key`` /
+            # ``text_batch_slot``. (RHODIZ patch
+            # hermes-gateway-rafaga-identidad-20261119.)
+            _fused_ids = _record_merged_message_ids(existing, event)
+            latest_message_id = _normalize_message_id(getattr(event, "message_id", None))
+            latest_anchor = latest_message_id or _normalize_message_id(
+                getattr(event, "reply_to_message_id", None)
+            )
+            if latest_message_id:
+                existing.message_id = latest_message_id
+            if latest_anchor and hasattr(existing, "reply_to_message_id"):
+                existing.reply_to_message_id = latest_anchor
+            logger.info(
+                "[%s] burst merge (text batch): key %r fused ids %s; anchor %r",
+                self.name, key, _fused_ids, existing.message_id,
+            )
         existing._last_chunk_len = len(event.text or "")  # type: ignore[attr-defined]
         prior_task = self._pending_text_batch_tasks.get(key)
         if prior_task and not prior_task.done():
@@ -3606,6 +3753,14 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
             store[session_key] = state
         else:
             state.event.absorb_debounced_text(event)
+            # The log names the survivor's anchor AFTER the move, so
+            # the trace never attributes an anchor the survivor did
+            # not adopt (e.g. an exotic incoming id). (RHODIZ patch
+            # hermes-gateway-rafaga-identidad-20261119.)
+            logger.info(
+                "burst merge (busy-text debounce): session %r fused ids %s; anchor %r",
+                session_key, state.event.merged_message_ids, state.event.message_id,
+            )
             state.last_ts = now
         state.cancel_timer()
         delay = self._text_debounce_delay(session_key)
